@@ -84,13 +84,17 @@ function SpecScene() {
       const sink = makeErrorSink(device)
       setStatus(`${adapter.info.description || adapter.name} · ${adapter.info.architecture || '?'}`)
 
-      // ① adapter.info — the spec names are filled in and unknown slots are the empty string.
+      // ① adapter.info — every spec name is a string (an unknown slot is the empty string, never undefined),
+      // and the adapter names itself. The values depend on the device — the vendor is 'apple' on iOS and the
+      // GPU maker (or 'mesa') on Android, and a software rasterizer such as an emulator's is a fallback
+      // adapter — so they are shown rather than compared.
       await check(0, async () => {
         const info = adapter.info
-        const ok = info.vendor === 'apple' && typeof info.description === 'string'
-          && info.description.length > 0 && info.device === ''
-          && info.isFallbackAdapter === false
-        return { ok, detail: `${info.vendor}/${info.architecture}` }
+        const strings = ['vendor', 'architecture', 'device', 'description']
+          .every((key) => typeof info[key] === 'string')
+        const ok = strings && info.vendor.length > 0 && info.description.length > 0
+          && typeof info.isFallbackAdapter === 'boolean'
+        return { ok, detail: `${info.vendor}/${info.architecture}${info.isFallbackAdapter ? ' · fallback' : ''}` }
       })
 
       // ② limits — every item is present under the spec spelling and at or above the default.
@@ -148,6 +152,12 @@ function SpecScene() {
         const bad = device.createShaderModule({
           code: '@vertex fn vs() -> @builtin(position) vec4f { return nonexistent(1.0); }',
         })
+        // A runtime that checks a module when it is created (Dawn, a browser) reports the unknown function
+        // right there, globally — the module's own diagnostic, as in ④. It is settled and cleared first, so
+        // what is counted below is only what the **pipeline** leaks. (A runtime that finds the error at
+        // pipeline creation has nothing to clear here.)
+        await bad.getCompilationInfo()
+        sink.take()
         try {
           await device.createRenderPipelineAsync({
             layout: 'auto', vertex: { module: bad, entryPoint: 'vs' },
