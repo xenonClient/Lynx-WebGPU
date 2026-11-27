@@ -85,16 +85,18 @@ function SpecScene() {
       setStatus(`${adapter.info.description || adapter.name} · ${adapter.info.architecture || '?'}`)
 
       // ① adapter.info — every spec name is a string (an unknown slot is the empty string, never undefined),
-      // and the adapter names itself. The values depend on the device — the vendor is 'apple' on iOS and the
-      // GPU maker (or 'mesa') on Android, and a software rasterizer such as an emulator's is a fallback
-      // adapter — so they are shown rather than compared.
+      // and the adapter names itself somewhere. Which slots are filled depends on the runtime — Metal reports
+      // the vendor 'apple', Android the GPU maker (or 'mesa'), and Dawn on the iOS simulator leaves the vendor
+      // empty and fills only the description, which the spec allows — so no single slot is required, and the
+      // values are shown rather than compared. (A software rasterizer such as an emulator's is a fallback
+      // adapter.)
       await check(0, async () => {
         const info = adapter.info
         const strings = ['vendor', 'architecture', 'device', 'description']
           .every((key) => typeof info[key] === 'string')
-        const ok = strings && info.vendor.length > 0 && info.description.length > 0
+        const ok = strings && (info.vendor.length > 0 || info.description.length > 0)
           && typeof info.isFallbackAdapter === 'boolean'
-        return { ok, detail: `${info.vendor}/${info.architecture}${info.isFallbackAdapter ? ' · fallback' : ''}` }
+        return { ok, detail: `${info.vendor || '?'}/${info.architecture || '?'}${info.isFallbackAdapter ? ' · fallback' : ''}` }
       })
 
       // ② limits — every item is present under the spec spelling and at or above the default.
