@@ -537,7 +537,10 @@ sealed class WGPUResolvedPipeline {
 
 class WGPUResolvedBindGroupEntry(
     val binding: Long,
-    /** The matched layout entry — visibility and whether it has a dynamic offset live here. Null for a layout with unknown entries. */
+    /**
+     * The matched layout entry. **Always null from this engine** (see [WGPUBackend.makeBindGroup]) —
+     * the field stays so the type lines up with iOS's, whose validating engine fills it in.
+     */
     val layoutEntry: WGPUBindGroupLayoutEntry?,
     val resource: Resource,
 ) {

@@ -164,6 +164,11 @@ interface WebGPURuntime {
      * left the window) — the runtime must stop using it **before this call returns**, because the
      * platform frees it right after. The canvas itself stays attached with its configuration, and
      * `getCurrentTexture` fails cleanly until [setCanvasSurface] brings the next surface.
+     *
+     * **This call may block.** Letting go of a window can mean waiting for the GPU work in flight on
+     * it: the Dawn runtime does (a few milliseconds measured on the emulator, capped at two seconds),
+     * and the caller is usually the main thread. Call it where the platform takes the surface away,
+     * never per frame.
      */
     fun releaseCanvasSurface(identifier: String)
 
