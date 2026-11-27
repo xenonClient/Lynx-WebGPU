@@ -184,6 +184,27 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUD
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
 ```
 
+## 8. Android (Kotlin) — 같은 op을 함께 더한다
+
+같은 번들이 Android에서도 돈다. **iOS만 고치면 그 op은 Android에서 "알 수 없는 명령"이 된다.**
+순서는 위와 같고 자리만 `Android/` 아래다 (`docs/ANDROID.md` §6).
+
+1. `Android/LynxWebGPUCore/…/core/WGPUCommands.kt`(+ 필요하면 `WGPUDescriptors.kt`) — 디코딩 클래스.
+   **키 철자와 기본값은 Swift에서 복사한다.** 정수는 전부 `Long`.
+2. `WGPUCommand.kt` — sealed 케이스 + `decode`의 분기 + `opName`. `WGPUCommandDecodeTests.kt`의 픽스처도 한 줄
+   (케이스 수 단언이 있다).
+3. `WGPUBackendEngine.kt` — `dispatch`의 `when`에 케이스(else가 없어서 빠뜨리면 컴파일이 깨진다).
+   **명세 검증은 넣지 않는다** — Android 엔진은 Dawn의 검증기를 전제한다. 넣는 것은 핸들 조회, 매핑
+   게이트(`unmappedBuffer`), 패스 상태, 음수·32비트 초과 방어뿐이다.
+4. 동사가 늘면 `WGPUBackend.kt`에 더하고 `LynxWebGPU/…/dawn/DawnBackend.kt`와 테스트의
+   `FakeBackend.kt`를 채운다. JS에서 온 `Long`은 `dawnU32` 계열로 좁힌다(조용한 `toInt()` 금지).
+5. 적합성 검사를 더했다면 `Android/LynxWebGPUConformance`에도 같은 이름·같은 명령으로 더한다.
+
+```zsh
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 호스트 JVM, 몇 초
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 에뮬레이터/기기 — 적합성 31검사 포함
+```
+
 ## 흔한 실수
 
 | 증상 | 원인 |
