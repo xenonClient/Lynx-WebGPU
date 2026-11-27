@@ -66,6 +66,12 @@ interface WGPUAdapterInfo {
   info?: Record<string, any>;
   /** The spec spellings of device-dependent features (`'timestamp-query'` and the like). */
   features?: string[];
+  /**
+   * The format the runtime's canvas surfaces take as they are — what `getPreferredCanvasFormat()` returns.
+   * A required key of the contract (`docs/COMMAND-STREAM.md` §5-2); the shim falls back to `'bgra8unorm'`
+   * only for a runtime that predates it.
+   */
+  preferredCanvasFormat?: string;
 }
 
 /** What `canvasInfo` returns. */

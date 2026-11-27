@@ -1221,6 +1221,11 @@ declare class GPUCanvasContext {
     canvasId: string;
     /** @type {GPUDevice | null} */
     _device: GPUDevice | null;
+    /**
+     * The configured format — empty until `configure()`. (It used to start out as `'bgra8unorm'`, which is
+     * not a format every platform's surface takes; the spec has no such attribute before configuration.)
+     * @type {string}
+     */
     format: string;
     /**
      * The last configuration `getConfiguration()` will return — `null` until there is one (as in the spec).
@@ -1367,7 +1372,9 @@ export declare const gpu: {
      */
     requestAdapter(): Promise<GPUAdapter | null>;
     /**
-     * The format that best fits a canvas surface. The same as `<webgpu-canvas>`'s default.
+     * `navigator.gpu.getPreferredCanvasFormat()` — the format this platform's canvas surfaces take as they
+     * are: `'bgra8unorm'` on iOS, `'rgba8unorm'` on Android. **Use what it returns** for `configure()` and for
+     * the pipelines that draw to the canvas; a format spelled out by hand works on one platform only.
      * @returns {string}
      */
     getPreferredCanvasFormat(): string;

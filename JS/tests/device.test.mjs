@@ -93,3 +93,41 @@ test('device.lost is a Promise you can attach then to', async () => {
   ]);
   assert.equal(settled, 'pending');
 });
+
+test('getPreferredCanvasFormat is the runtime\'s answer, not a constant', async () => {
+  installNativeMock();
+  const base = globalThis.NativeModules.WebGPU.adapterInfo;
+
+  // An Android runtime: its surfaces do not offer BGRA at all, so a fixed 'bgra8unorm' gets every
+  // `configure()` rejected (this is what the constant did).
+  globalThis.NativeModules.WebGPU.adapterInfo = () => ({ ...base(), preferredCanvasFormat: 'rgba8unorm' });
+  assert.equal(gpu.getPreferredCanvasFormat(), 'rgba8unorm');
+
+  // An Apple runtime.
+  globalThis.NativeModules.WebGPU.adapterInfo = () => ({ ...base(), preferredCanvasFormat: 'bgra8unorm' });
+  assert.equal(gpu.getPreferredCanvasFormat(), 'bgra8unorm');
+
+  // A runtime that predates the key keeps the value the shim always used.
+  globalThis.NativeModules.WebGPU.adapterInfo = () => {
+    const info = { ...base() };
+    delete info.preferredCanvasFormat;
+    return info;
+  };
+  assert.equal(gpu.getPreferredCanvasFormat(), 'bgra8unorm');
+});
+
+test('configure without a format takes the runtime\'s preferred one', async () => {
+  const native = installNativeMock();
+  const base = globalThis.NativeModules.WebGPU.adapterInfo;
+  globalThis.NativeModules.WebGPU.adapterInfo = () => ({ ...base(), preferredCanvasFormat: 'rgba8unorm' });
+
+  const adapter = await gpu.requestAdapter();
+  const device = await adapter.requestDevice();
+  const context = gpu.getCanvasContext('preferred-format');
+  context.configure({ device });
+  device.queue.submit([]);
+
+  const configure = native.executeCalls.flatMap((call) => call.commands).find((c) => c.op === 'configureCanvas');
+  assert.equal(configure.format, 'rgba8unorm');
+  assert.equal(context.getConfiguration().format, 'rgba8unorm');
+});
