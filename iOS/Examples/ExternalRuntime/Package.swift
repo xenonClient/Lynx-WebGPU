@@ -9,8 +9,8 @@ import PackageDescription
 // a type narrowed to internal, …) is exactly the problem an external implementer would hit.
 //
 // Verification commands (docs/TESTING.md):
-//   swift build --package-path Examples/ExternalRuntime
-//   swift run --package-path Examples/ExternalRuntime external-runtime-check
+//   swift build --package-path iOS/Examples/ExternalRuntime
+//   swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check
 let package = Package(
     name: "ExternalRuntime",
     platforms: [
@@ -18,7 +18,7 @@ let package = Package(
         .macOS(.v14),
     ],
     dependencies: [
-        .package(path: "../.."),
+        .package(path: "../../.."),
     ],
     targets: [
         .executableTarget(

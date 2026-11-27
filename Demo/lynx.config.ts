@@ -2,7 +2,7 @@ import { defineConfig } from '@lynx-js/rspeedy'
 import { pluginReactLynx } from '@lynx-js/react-rsbuild-plugin'
 
 // One entry per demo scene → dist/<scene>.lynx.bundle.
-// `npm run sync` copies them to ../Resources/ after the build (the host app picks one with -demo <name>).
+// `npm run sync` copies them to ../iOS/Projects/WebGPUDemo/Resources/ after the build (the host app picks one with -demo <name>).
 export default defineConfig({
   source: {
     entry: {

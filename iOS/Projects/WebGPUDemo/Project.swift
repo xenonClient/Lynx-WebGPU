@@ -2,7 +2,7 @@ import ProjectDescription
 
 // Signing — this environment has no local signing configuration, so the team must be **stated by
 // default** for an Xcode build to work. Override it with an environment variable:
-//   TUIST_DEVELOPMENT_TEAM=XXXXXXXXXX mise exec -- tuist generate
+//   TUIST_DEVELOPMENT_TEAM=XXXXXXXXXX mise exec -- tuist generate --path iOS
 let signingSettings: SettingsDictionary = {
     let team = Environment.developmentTeam.getString(default: "TFLQDNW4Z9")
     guard !team.isEmpty else { return [:] }
@@ -18,7 +18,7 @@ let project = Project(
     // so the app can decide the version and distribution (`docs/LYNX-INTEGRATION.md` §2).
     // To try another version, change only the `requirement` below.
     packages: [
-        .local(path: "../.."),
+        .local(path: "../../.."),
         .remote(
             url: "https://github.com/xenonClient/Lynx-XCFramework",
             requirement: .exact("4.0.0")
@@ -71,7 +71,7 @@ let project = Project(
                 ],
             ]),
             sources: ["Sources/**"],
-            // The .lynx.bundle outputs (copies of DemoSrc's rspeedy build results)
+            // The .lynx.bundle outputs (copies of the rspeedy build results of the repository root.s `Demo/` build results)
             resources: ["Resources/**"],
             dependencies: [
                 .target(name: "LynxWebGPUBridge"),

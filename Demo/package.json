@@ -6,7 +6,7 @@
   "scripts": {
     "build": "rspeedy build",
     "dev": "rspeedy dev",
-    "sync": "npm run build && cp dist/*.lynx.bundle ../Resources/"
+    "sync": "npm run build && cp dist/*.lynx.bundle ../iOS/Projects/WebGPUDemo/Resources/"
   },
   "dependencies": {
     "@lynx-js/react": "^0.122.1",

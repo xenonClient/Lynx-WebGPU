@@ -10,7 +10,7 @@ import LynxWebGPUConformance
 /// the default backend there, only the experimental backend (Dawn) would get iOS verification — backwards.
 /// It runs **the same suite at the same destination** as `DawnCheck`, so both backends' results sit side by side.
 ///
-///   arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
+///   arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
 ///     -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' test
 final class MetalConformanceTests: XCTestCase {
 

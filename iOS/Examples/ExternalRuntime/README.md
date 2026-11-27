@@ -5,8 +5,8 @@
 Metal 엔진(`LynxWebGPU`)은 보지 않는다.
 
 ```zsh
-swift build --package-path Examples/ExternalRuntime                      # 컴파일 검증
-swift run --package-path Examples/ExternalRuntime external-runtime-check # 적합성 판정 검증
+swift build --package-path iOS/Examples/ExternalRuntime                      # 컴파일 검증
+swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check # 적합성 판정 검증
 ```
 
 - 여기서 빌드가 깨지면 — product 구성이나 접근 수준이 외부 구현을 막고 있다는 뜻이다.

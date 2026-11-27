@@ -11,6 +11,7 @@ final class JSConstantParityTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // LynxWebGPUCoreTests
             .deletingLastPathComponent()   // Tests
+            .deletingLastPathComponent()   // iOS
             .deletingLastPathComponent()   // repository root
         let url = root.appendingPathComponent("JS/webgpu.js")
         guard FileManager.default.fileExists(atPath: url.path) else {

@@ -3,7 +3,7 @@ import Foundation
 /// A demo scene contained in the bundles. Each is bundled as `Resources/<rawValue>.lynx.bundle`.
 ///
 /// They are matched 1:1 with the features the offscreen harness verifies automatically, so the same
-/// things can also be **checked by eye** (see `Tests/LynxWebGPUTests/RenderPipelineTests.swift`).
+/// things can also be **checked by eye** (see `iOS/Tests/LynxWebGPUTests/RenderPipelineTests.swift`).
 enum DemoScene: String, CaseIterable {
     case triangle
     case cube

@@ -20,7 +20,7 @@ import LynxWebGPUCore
 /// Every check uses **only the command stream, `readCanvasPixels`, `readBuffer` and `adapterInfo`**.
 /// A check that inspects backend internals cannot come in here — it would not run on another runtime.
 /// Metal internals (argument table assignment, the staging pool, drawable accounting) are covered
-/// separately by the corresponding files in `Tests/LynxWebGPUTests`.
+/// separately by the corresponding files in `iOS/Tests/LynxWebGPUTests`.
 ///
 /// The contract itself lives in `docs/COMMAND-STREAM.md`.
 public enum WebGPUConformance {

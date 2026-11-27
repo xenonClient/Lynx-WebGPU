@@ -9,7 +9,7 @@ import LynxWebGPUConformance
 /// Runs the default runtime (`LynxWebGPUContext`) through the conformance suite.
 ///
 /// **Not one check here knows anything about Metal** — they use only the command stream and
-/// `WebGPURuntime` (`Sources/LynxWebGPUConformance`). So building another runtime lets you point the
+/// `WebGPURuntime` (`iOS/Sources/LynxWebGPUConformance`). So building another runtime lets you point the
 /// same file at it and check mechanically that both implementations draw the same picture.
 ///
 /// The rest of this repository's GPU tests split in two:

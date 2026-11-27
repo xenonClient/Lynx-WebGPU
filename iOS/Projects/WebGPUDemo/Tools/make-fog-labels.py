@@ -5,9 +5,9 @@ The scene draws its whole shelf inside WebGPU (so the fog has something to blur 
 views beneath the canvas, which WebGPU cannot do), and text is the one thing an SDF shader cannot
 conjure — so the words come from this atlas: 5 columns × 8 rows of 128×64 cells, names in rows 0–3
 (one per shelf), prices in rows 4–7, white on transparent. Re-run after changing the bottle list in
-`DemoSrc/src/fog/index.tsx`; it needs Pillow (`pip3 install pillow`) and a macOS Arial Bold.
+`Demo/src/fog/index.tsx`; it needs Pillow (`pip3 install pillow`) and a macOS Arial Bold.
 
-    python3 Projects/WebGPUDemo/Tools/make-fog-labels.py
+    python3 iOS/Projects/WebGPUDemo/Tools/make-fog-labels.py
 """
 from PIL import Image, ImageDraw, ImageFont
 import os

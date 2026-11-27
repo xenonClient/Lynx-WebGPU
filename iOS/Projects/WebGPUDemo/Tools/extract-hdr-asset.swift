@@ -4,8 +4,8 @@
 //
 //  Converts an HDR HEIC (Apple's gain map form) into a single binary the demo can upload to the GPU as-is.
 //
-//      swift Projects/WebGPUDemo/Tools/extract-hdr-asset.swift \
-//          ~/IMG_2243.HEIC Projects/WebGPUDemo/Resources/hdr-sample.bin
+//      swift iOS/Projects/WebGPUDemo/Tools/extract-hdr-asset.swift \
+//          ~/IMG_2243.HEIC iOS/Projects/WebGPUDemo/Resources/hdr-sample.bin
 //
 //  Why at build time rather than runtime:
 //  - What the demo verifies is the `rgba16float` path, not an image decoder. Inserting a decoder at

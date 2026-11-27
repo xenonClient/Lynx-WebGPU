@@ -49,8 +49,8 @@ final class DemoViewController: UIViewController {
         guard let templatePath = Bundle.main.path(forResource: scene.rawValue, ofType: "lynx.bundle") else {
             showError(
                 "\(scene.rawValue).lynx.bundle is not in the app bundle.\n"
-                    + "Run `mise exec -- npm run build` in Projects/WebGPUDemo/DemoSrc and "
-                    + "copy the output into Resources/."
+                    + "Run `mise exec -- npm run build` in Demo/ and "
+                    + "copy the output into iOS/Projects/WebGPUDemo/Resources/ (`npm run sync` does both)."
             )
             return
         }

@@ -1,15 +1,15 @@
 import ProjectDescription
 
-// The Dawn backend integration verification project — **a separate project inside the root
+// The Dawn backend integration verification project — **a separate project inside the `iOS/`
 // workspace (`LynxWebGPUDemo.xcworkspace`)** (`Workspace.swift`). It is fully separated from the
-// demo logic, and one `mise exec -- tuist generate` at the root produces every scheme (WebGPUDemo · DawnCheck · DawnDemo).
+// demo logic, and one `mise exec -- tuist generate --path iOS` at the repository root produces every scheme (WebGPUDemo · DawnCheck · DawnDemo).
 //
 // It is a prototype of the "separate Lynx-WebGPU-Dawn repository" sketched in
 // `docs/extra/DAWN-BACKEND-REVIEW.md` §3-6 — it implements `WebGPURuntime` on top of the prebuilt
 // binaries of [Dawn-xcFramework](https://github.com/xenonClient/Dawn-xcFramework) and runs the same
 // conformance suite to measure whether its contract matches the Metal runtime's. Dawn.xcframework
 // only has iOS slices (no macOS), so verification runs on the simulator:
-//   arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
+//   arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
 //     -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
 //     -derivedDataPath .derivedData-cli test
 let project = Project(
@@ -17,7 +17,7 @@ let project = Project(
     organizationName: "LynxWebGPU",
     packages: [
         // The root SPM package — only the contract (Core) and the means of proof (Conformance) are used. The Metal engine is not linked.
-        .local(path: "../.."),
+        .local(path: "../../.."),
         // The Dawn prebuilt (product "Dawn", module "WebGPU" — the webgpu.h C API). BSD-3-Clause.
         .remote(
             url: "https://github.com/xenonClient/Dawn-xcFramework",
