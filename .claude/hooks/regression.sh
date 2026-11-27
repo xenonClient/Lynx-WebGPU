@@ -9,7 +9,7 @@
 # 여기서 도는 것 (빠른 순):
 #   1. JS 타입 검사 — JSDoc이 빠지면 여기서 걸린다
 #   2. JS 선언 드리프트 — `webgpu.d.ts`가 구현보다 뒤처졌는지
-#   3. 데모 사본 드리프트 — `DemoSrc/src/webgpu.js`가 원본과 다른지
+#   3. 데모 사본 드리프트 — `Demo/src/webgpu.js`가 원본과 다른지
 #   4. JS 단위 테스트
 #   5. Swift 테스트 (GPU 포함)
 #
@@ -56,9 +56,9 @@ fi
 
 # 3. 데모가 쓰는 shim 사본
 for file in webgpu.js webgpu.d.ts; do
-  if [[ -f "Projects/WebGPUDemo/DemoSrc/src/$file" ]] \
-     && ! cmp -s "JS/$file" "Projects/WebGPUDemo/DemoSrc/src/$file"; then
-    failures+=("데모 사본이 원본과 다르다: $file (cp JS/$file Projects/WebGPUDemo/DemoSrc/src/)")
+  if [[ -f "Demo/src/$file" ]] \
+     && ! cmp -s "JS/$file" "Demo/src/$file"; then
+    failures+=("데모 사본이 원본과 다르다: $file (cp JS/$file Demo/src/)")
   fi
 done
 

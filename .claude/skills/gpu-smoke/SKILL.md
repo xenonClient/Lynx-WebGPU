@@ -18,7 +18,7 @@ swift test --filter test_theTriangleIsDrawn  # 개별
 
 ## 2. 새 렌더 검증 쓰기
 
-`Tests/LynxWebGPUTests/RenderPipelineTests.swift`에 추가한다.
+`iOS/Tests/LynxWebGPUTests/RenderPipelineTests.swift`에 추가한다.
 
 ```swift
 func test_whatLooksHow() throws {
