@@ -11,7 +11,7 @@ import gpu, { GPUBufferUsage, GPUTextureUsage, GPUShaderStage, startFrameLoop } 
 const adapter = await gpu.requestAdapter()          // adapterInfo (동기 네이티브 호출)
 const device  = await adapter.requestDevice()
 const context = gpu.getCanvasContext('main')        // <webgpu-canvas canvas-id="main">
-const format  = gpu.getPreferredCanvasFormat()      // "bgra8unorm"
+const format  = gpu.getPreferredCanvasFormat()      // iOS "bgra8unorm" · Android "rgba8unorm"
 ```
 
 `adapter.limits`는 **명세 `GPUSupportedLimits`의 전 항목**을 명세 철자 그대로 싣는다 —

@@ -168,11 +168,29 @@ limits 노출은 **이미 끝났다**(위 표의 첫 행). 남은 기준은 색�
 
 ---
 
+## Android — 남은 것
+
+구현과 적합성 31검사 통과까지 됐다 (`docs/ANDROID.md`). 남은 것은 대부분 **에뮬레이터로는 볼 수 없는
+것**과 타협해 둔 자리다.
+
+| 순서 | 일 | 비고 |
+|---|---|---|
+| 1 | **실기기 검증** | 지금까지 에뮬레이터(소프트웨어 래스터라이저) 하나에서만 쟀다. 실제 GPU 드라이버 · 60fps · 회전 · 백그라운드 왕복 · 압축 텍스처 |
+| 2 | 투명 캔버스 | 요청한 `alphaMode`에 맞춰 `TextureView.isOpaque`를 정하는 연결. 지금은 항상 불투명으로 합성된다 |
+| 3 | 네이티브 창 참조 누수 | 표면 생성마다 하나. 자체 JNI 한 줄이 필요하다 |
+| 4 | `colorSpace` · `toneMapping` | configure 때 표면을 다시 만들어야 한다. HDR 출력은 실기기에서만 확인된다 |
+| 5 | 배포 | Maven에 올리는 것. 지금은 모듈을 소스로 포함한다 |
+| 6 | `importSharedTexture` | 지금은 `unsupported` |
+
+타협의 내용과 근본 해결 경로는 `docs/ANDROID.md` §5-1에 있다.
+
 ## 공통 완료 기준
 
 1. `swift test` 전부 통과 — GPU 테스트는 `MetalCompilerHarness`가 아니라 `RenderHarness`
    픽셀 단언 (셰이더 문법 변경이 없으므로).
 2. `cd JS && npm test` 통과 (shim을 바꾼 경우).
+   op이나 디코딩을 바꿨다면 Android도: `cd Android && ./gradlew :LynxWebGPUCore:test` 와 계측 테스트
+   (`docs/ANDROID.md` §4).
 3. iOS 크로스 빌드 (`swift build --scratch-path .build-ios --sdk … --triple …`) 통과.
 4. 데모 번들 재생성(`npm run sync`) + **씬을 추가했다면 `tuist generate --path iOS`** (glob은 생성 시점에 펼쳐진다).
 5. `WEBGPU-API.md` §8 미지원 표에서 해당 행 제거, `TESTING.md` 커버리지 표에 행 추가.

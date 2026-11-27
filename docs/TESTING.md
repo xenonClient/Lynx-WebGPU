@@ -32,7 +32,7 @@ JS 클라이언트(shim) 테스트 — 의존성 없이 node 내장 러너로 �
 `NativeModules.WebGPU`를 목으로 바꿔 커맨드 페이로드·왕복 횟수를 단언한다:
 
 ```zsh
-cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 27개 · 케이스 175개
+cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 27개 · 케이스 177개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사
 ```
 
@@ -205,6 +205,20 @@ adapterInfo가 광고한 한계·기능을 `requestDevice`에서 **그대로 요
 디바이스는 명세 기본값에 묶인다 — threelab의 256KB 유니폼이 실제로 밟았다), 기능을
 광고하면 그 기능이 여는 경로(압축 텍스처 포맷 전체)까지 매핑이 닫혀 있어야 한다.
 
+### Android — 같은 스위트를 Kotlin 런타임에
+
+Android 런타임(`LynxWebGPUContext` — 엔진 + Dawn)도 **같은 31검사**로 잰다. 스위트는 Kotlin으로
+옮겨져 있고(`Android/LynxWebGPUConformance`), 검사의 이름·순서·보내는 명령이 iOS 것과 같다 — 옮길 때
+Swift 스위트를 Metal 런타임에 돌린 호출 기록을 Kotlin 스위트에 재생해 382개 호출이 일치하는 것을 확인했다.
+
+```zsh
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 194개 (호스트 JVM)
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 적합성 31검사 + 백엔드 스모크 (에뮬레이터/기기)
+adb logcat -d -s WebGPUConformance
+```
+
+명령과 검증된 범위는 `docs/ANDROID.md` §4에 있다.
+
 ## 3. Metal 컴파일러 하네스
 
 트랜스파일러 테스트에서 **문자열 단언만으로는 부족하다.** 기대한 조각이 다 들어 있어도
@@ -329,7 +343,7 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 - 비동기 경로(`readBuffer`)는 `XCTestExpectation`으로 검증한다.
 - 테스트 더블은 손으로 만든다 (모킹 라이브러리 없음).
 
-## 6. 커버리지 대상 (Swift 543 + JS 175 — 테스트 **케이스** 수다)
+## 6. 커버리지 대상 (Swift 543 + JS 177 — 테스트 **케이스** 수다)
 
 | 영역 | 파일 | 주요 케이스 |
 |---|---|---|

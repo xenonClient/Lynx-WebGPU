@@ -5,6 +5,9 @@
 [Lynx](https://lynxjs.org) 번들의 JS에서 **WebGPU 모양으로 GPU에 접근**하게 해 주는 SPM 라이브러리.
 [W3C WebGPU](https://www.w3.org/TR/webgpu/)의 객체 모델과 [WGSL](https://www.w3.org/TR/WGSL/)을 Metal로 옮긴다.
 
+**Android 구현도 있다** (`Android/` — Kotlin, [Dawn](https://github.com/google/dawn) 위). 같은 번들이
+그대로 돈다. 아직 에뮬레이터에서만 검증했다 — [docs/ANDROID.md](docs/ANDROID.md).
+
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
 ```
@@ -69,6 +72,7 @@ host.attach(to: lynxView)
 - [docs/COMMAND-STREAM.md](docs/COMMAND-STREAM.md) — 커맨드 스트림 와이어 명세 (**다른 백엔드를 만들 때의 사양서**)
 - [docs/TESTING.md](docs/TESTING.md) — 테스트 전략/하네스/컨벤션
 - [docs/ROADMAP.md](docs/ROADMAP.md) — 다음 기능 계획 (웹 라이브러리 이식 갭 → 이미지 처리 경로)
+- [docs/ANDROID.md](docs/ANDROID.md) — Android 구현: 구조, iOS와 다른 자리, 앱에 붙이기, 알려진 한계
 - [Examples/HelloTriangle.tsx](Examples/HelloTriangle.tsx) — ReactLynx 최소 예제
 
 ## 모듈
@@ -139,7 +143,7 @@ JS 스레드(터치·타이머 포함)로 번지지 않는다.
 
 ## 검증
 
-Swift 543개 + JS 175개 테스트가 30초 안에 돈다 — 시뮬레이터도 기기도 필요 없다.
+Swift 543개 + JS 177개 테스트가 30초 안에 돈다 — 시뮬레이터도 기기도 필요 없다.
 
 - 트랜스파일러 테스트는 생성된 MSL을 **실제 Metal 컴파일러로** 통과시킨다.
 - 렌더 테스트는 오프스크린 텍스처에 그린 뒤 **픽셀 값을 단언**한다 (삼각형, 유니폼, 인덱스 드로우,
@@ -194,6 +198,9 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # 바로 진�
 ## 요구 사항
 
 Xcode 26.2 / Swift 6.2 툴체인 · iOS 17.0+ · macOS 14.0+ (개발 루프용)
+
+Android: API 30+ · Gradle 9.5 / AGP 9.3 / Kotlin 2.2 · `androidx.webgpu` 1.0.0-alpha06
+([docs/ANDROID.md](docs/ANDROID.md) §4)
 
 매니페스트는 `swift-tools-version: 6.0`이고 컴파일은 **Swift 5 언어 모드**다 — GPU 객체 그래프를
 컴파일러 격리 대신 명시적 락으로 지키기 때문이다 (`Package.swift` 상단 주석 · `docs/ARCHITECTURE.md` §7).

@@ -5,6 +5,10 @@
 An SPM library that gives JS in a [Lynx](https://lynxjs.org) bundle **GPU access shaped like WebGPU**.
 It maps the [W3C WebGPU](https://www.w3.org/TR/webgpu/) object model and [WGSL](https://www.w3.org/TR/WGSL/) onto Metal.
 
+**There is an Android implementation too** (`Android/` — Kotlin, on [Dawn](https://github.com/google/dawn)).
+The same bundle runs unchanged. It has only been verified on an emulator so far —
+[docs/ANDROID.md](docs/ANDROID.md) (Korean).
+
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
 ```
@@ -70,6 +74,7 @@ Full instructions: [docs/LYNX-INTEGRATION.md](docs/LYNX-INTEGRATION.md).
 - [docs/COMMAND-STREAM.md](docs/COMMAND-STREAM.md) — command-stream wire spec (**the specification for writing another backend**)
 - [docs/TESTING.md](docs/TESTING.md) — test strategy/harnesses/conventions
 - [docs/ROADMAP.md](docs/ROADMAP.md) — what's next (web-library port gaps → image pipeline polish)
+- [docs/ANDROID.md](docs/ANDROID.md) — the Android implementation: structure, where it differs from iOS, integration, known limits
 - [Examples/HelloTriangle.tsx](Examples/HelloTriangle.tsx) — minimal ReactLynx example
 
 All docs except this file are written in Korean — they translate well with any LLM.
@@ -144,7 +149,7 @@ The measurement harness ships in the repo, so the numbers can be re-taken anytim
 
 ## Verification
 
-543 Swift + 175 JS tests run in under half a minute — no simulator, no device.
+543 Swift + 177 JS tests run in under half a minute — no simulator, no device.
 
 - Transpiler tests push the generated MSL through the **actual Metal compiler**.
 - Render tests draw into offscreen textures and **assert pixel values** (triangle, uniforms, indexed draw,
@@ -201,6 +206,9 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # jump straigh
 ## Requirements
 
 Xcode 26.2 / Swift 6.2 toolchain · iOS 17.0+ · macOS 14.0+ (for the dev loop)
+
+Android: API 30+ · Gradle 9.5 / AGP 9.3 / Kotlin 2.2 · `androidx.webgpu` 1.0.0-alpha06
+([docs/ANDROID.md](docs/ANDROID.md) §4)
 
 The manifest is `swift-tools-version: 6.0` and compilation runs in **Swift 5 language mode** — the GPU object
 graph is guarded by explicit locks rather than compiler isolation (see the comment at the top of

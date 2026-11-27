@@ -15,6 +15,10 @@ Swift 쪽 디코딩은 전부 `LynxWebGPUCore`에 있다 — 여기 적힌 이�
 `WGPUBackendEngine`(Core)의 exhaustive switch 한 곳이 실행하고, 백엔드는 `WGPUBackend`
 동사 프로토콜만 구현하므로, §4에 op을 더하면 컴파일러가 모든 백엔드의 누락을 잡는다.
 
+Kotlin 쪽(Android)도 같은 이름의 파일에 같은 구조로 있다 — `Android/LynxWebGPUCore`의
+`WGPUDescriptors.kt` · `WGPUCommands.kt` · `WGPUCommand.kt` · `WGPUBackendEngine.kt`. **이 문서의 키
+철자가 두 구현 모두의 출처다** (`docs/ANDROID.md`).
+
 ---
 
 ## 1. 요청
@@ -248,6 +252,14 @@ Metal은 둘 다 느슨해서, 안 막으면 브라우저·Dawn에서만 거부�
 캔버스는 **문자열 id**로 지목한다 (`<webgpu-canvas canvas-id="…">`). 핸들이 아닌 이유는
 캔버스의 수명이 JS가 아니라 UI 트리에 달려 있기 때문이다.
 
+`format`의 기본값 `"bgra8unorm"`은 손으로 짠 스트림을 위한 것이고 **모든 플랫폼의 표면이 받는 값이
+아니다** — Android 표면은 `rgba8unorm`이어야 한다. shim은 항상 `format`을 싣고, 그 값은
+`adapterInfo().preferredCanvasFormat`(§5-2)에서 온다.
+
+Android에서는 `configureCanvas`가 **서피스보다, 때로는 엘리먼트 등록보다 먼저** 올 수 있다. 런타임은
+그것을 거부하지 않고 받아 두었다가 서피스가 오면 적용하며, 서피스가 없는 캔버스는 응답의 `canvases`에
+싣지 않는다 (`docs/ANDROID.md` §2-3).
+
 ### 4-6. 렌더 패스
 
 | op | 필드 |
@@ -395,7 +407,10 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 
 ### 5-2. `adapterInfo` 확장 키 등급
 
-명세 철자 키(`info`·`limits`·`features`·`preferredCanvasFormat`)는 필수다. 그 밖의 키:
+명세 철자 키(`info`·`limits`·`features`·`preferredCanvasFormat`)는 필수다.
+`preferredCanvasFormat`은 그 런타임의 캔버스 표면이 그대로 받는 포맷이고 **플랫폼마다 다르다** — iOS는
+`"bgra8unorm"`, Android는 `"rgba8unorm"`. shim의 `getPreferredCanvasFormat()`이 이 값을 돌려준다.
+그 밖의 키:
 
 | 등급 | 키 | 소비처 |
 |---|---|---|
@@ -435,3 +450,5 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 5. **§4의 표에 행을 더한다.** 여기 없는 op은 다른 런타임에서 구현되지 않는다.
 6. 적합성 검사(`iOS/Sources/LynxWebGPUConformance`)나 계약 테스트(`iOS/Tests/LynxWebGPUTests`)를
    더한다 — 런타임을 갈아끼워도 같은 결과가 나오는지 보는 자리다.
+7. **Android 쪽 같은 자리 넷을 함께 고친다** (`docs/ANDROID.md` §6). 같은 번들을 받으므로 한쪽만 고치면
+   그 플랫폼에서만 깨진다. 적합성 검사를 더했다면 Kotlin 스위트에도 같은 이름으로 더한다.

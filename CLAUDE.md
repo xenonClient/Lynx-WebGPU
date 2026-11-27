@@ -9,10 +9,13 @@ Lynx-WebGPU — [Lynx](https://lynxjs.org) 렌더 엔진 위에서, Lynx 번들�
 Swift 6.2 / iOS 17.0+ / macOS 14.0+. **이 패키지는 외부 의존성이 0이다** — Lynx SDK의 버전·배포처는
 앱이 정한다 (`docs/LYNX-INTEGRATION.md` §1). 데모 앱은 [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)를 직접 물고 있다.
 
+**Android 구현이 `Android/`에 따로 있다** — 같은 JS 번들, 같은 커맨드 스트림 계약을 Kotlin으로 받는다.
+GPU 백엔드는 Dawn(`androidx.webgpu`) 하나다. iOS와 갈라진 자리와 그 이유는 `docs/ANDROID.md`.
+
 설계: `docs/ARCHITECTURE.md` · 지원 API: `docs/WEBGPU-API.md` · WGSL 서브셋: `docs/WGSL.md` ·
 Lynx 연동: `docs/LYNX-INTEGRATION.md` · 커맨드 스트림 명세: `docs/COMMAND-STREAM.md` ·
 번들(JS) 작성: `docs/JS-AUTHORING.md` ·
-테스트: `docs/TESTING.md` · 로드맵: `docs/ROADMAP.md`
+테스트: `docs/TESTING.md` · 로드맵: `docs/ROADMAP.md` · Android: `docs/ANDROID.md`
 
 ## Build & Test
 
@@ -38,7 +41,7 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnChe
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 175개
+cd JS && npm test            # node 내장 러너, 177개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -67,6 +70,14 @@ cd Demo && mise exec -- npm run sync
 
 # 외부 WGSL 코퍼스 호환성 리포트 (트랜스파일러를 크게 고친 뒤 반드시)
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
+
+# Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 194개 — 호스트 JVM, 에뮬레이터 불필요
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 18개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
+adb logcat -d -s WebGPUConformance                              # 검사별 결과
+cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo triangle   # 씬 바로 진입
+adb exec-out screencap -p > .tmp/shot.png
 ```
 
 ## Architecture
@@ -115,7 +126,8 @@ LynxWebGPUBridge  ← Core, Lynx                NativeModule(`NativeModules.WebG
 
 **루트에는 플랫폼 공용 자산만 둔다** (`JS/` · `Demo/` · `docs/` · `Examples/HelloTriangle.tsx`).
 Swift로 쓴 것(엔진·브리지·테스트·데모 호스트 앱·Tuist 설정)은 전부 `iOS/` 아래다 — macOS 개발 루프용
-코드도 여기 들어 있다. 명령은 **저장소 루트에서** 돌린다 (`swift build` · `tuist generate --path iOS`).
+코드도 여기 들어 있다. Kotlin으로 쓴 것은 전부 `Android/` 아래다. iOS 명령은 **저장소 루트에서**
+(`swift build` · `tuist generate --path iOS`), Android 명령은 **`Android/`에서**(`./gradlew …`) 돌린다.
 
 ```
 Package.swift            — **루트에 남는다.** SPM은 패키지 URL의 루트에서만 매니페스트를 읽으므로 소스와 함께
@@ -167,7 +179,14 @@ iOS/Projects/DawnCheck/     — 진짜 Dawn 위의 백엔드 (`iOS/` 워크스�
                           스킴 둘: DawnCheck(오프스크린 적합성 31검사) ·
                           DawnDemo(화면 실증 앱 — 데모 씬·브리지·JS 무변경, 런타임만 Dawn)
 iOS/Tuist.swift · iOS/Workspace.swift — 데모 앱 전용. 라이브러리 자체는 SPM만으로 완결된다
-docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION / JS-AUTHORING / TESTING
+Android/                — Gradle 프로젝트 (모듈 넷 — docs/ANDROID.md §1). iOS의 같은 이름 타깃과 대응한다
+├── LynxWebGPUCore/     — 계약: 디코딩 · 와이어 정책 · WGPUBackend(동사) · WGPUBackendEngine.
+│                         **순수 Kotlin/JVM** — android·androidx를 import하지 않는다 (호스트 JVM 테스트)
+├── LynxWebGPUConformance/ — 적합성 스위트(31검사). iOS 것과 이름·순서·보내는 명령이 같다
+├── LynxWebGPU/         — dawn/(Dawn 백엔드 — androidx.webgpu) · bridge/(모듈·캔버스·티커) ·
+│                         LynxWebGPUContext(엔진 + Dawn) · LynxWebGPUHost. Lynx는 compileOnly
+└── app/                — 데모 호스트 앱. 번들은 iOS/Projects/WebGPUDemo/Resources를 assets로 **읽는다**
+docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION / JS-AUTHORING / TESTING / ANDROID
 .claude/skills/         — webgpu-command / wgsl-feature / gpu-smoke
 ```
 
@@ -294,3 +313,28 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   실패한다 — 코드 문제가 아니라 카운터 샘플링 경합이다. `xcrun simctl terminate <device> org.lynxwebgpu.demo`
   후에는 재현되지 않는다 (회귀 스크립트도 같은 이유로 막힐 수 있다).
 - 임시 산출물(빌드 로그, 렌더 덤프 PNG 등)은 `.tmp/` 아래에 둔다 (git-ignored).
+
+### Android
+
+- **op을 더하거나 고치면 Kotlin 쪽도 함께 고친다** (`docs/ANDROID.md` §6). 디코딩의 키 철자는 Swift에서
+  복사한다 — 두 플랫폼이 같은 번들을 받으므로, 한쪽만 고치면 그 플랫폼에서만 조용히 깨진다.
+- **Kotlin Core의 이름은 Swift Core와 같다.** enum 상수만 Swift case의 첫 글자를 대문자로 바꾼 것이다
+  (`.rgba8unorm` → `Rgba8unorm`). 이름을 "Kotlin답게" 고치지 말 것 — 두 구현을 나란히 놓고 읽는다.
+- **와이어에서 온 정수는 `Long`으로 둔다.** `Int`로 받으면 2^31을 넘는 값이 조용히 잘린다. Dawn이 받는
+  32비트로 좁히는 것은 백엔드의 `dawnU32` 계열이 범위 검사와 함께 한다.
+- **`androidx.webgpu` 객체는 `close()`를 불러야 풀린다** (finalizer가 없다). 백엔드가 엔진에 넘기는
+  객체는 엔진이 `release()`를 정확히 한 번 부르고, 백엔드가 내부에서 잠깐 만든 것(인코더·커맨드
+  버퍼·임시 뷰)은 백엔드가 닫는다. **닫힌 객체를 Dawn에 넘기면 검증 오류가 아니라 프로세스가 죽는다.**
+- **콜백 안에서 던지지 말 것.** uncaptured·device-lost·완료 콜백은 JNI에서 불린다 — 예외가 나가면
+  프로세스가 죽는다. 싱크에 넣거나 플래그만 세운다.
+- **KDoc 안에 `/*`를 쓰지 말 것** (`'LynxWebGPU/*'` 같은 글롭). Kotlin은 블록 주석이 중첩되므로 거기서
+  주석이 하나 더 열리고 파일 끝에서 "Unclosed comment"로 깨진다.
+- **계측 테스트를 동시에 둘 돌리지 말 것.** 같은 테스트 패키지를 설치하므로 서로의 APK를 지워, 코드와
+  무관한 "Process crashed"가 난다.
+- **에뮬레이터의 Vulkan은 소프트웨어 래스터라이저(llvmpipe)다.** 정확성은 재지만 성능은 못 잰다. 그리고
+  **압축 텍스처(ASTC·BC·ETC2)를 만들면 장치를 잃는다** — 지원한다고 광고해 놓고 생성에서 실패한다.
+  `images`·`three` 씬이 여기 걸린다 (`docs/ANDROID.md` §5-2).
+- **캔버스 포맷을 직접 적지 말 것.** Android 표면은 `bgra8unorm`을 받지 않는다 — 씬은
+  `gpu.getPreferredCanvasFormat()`이 준 값을 쓴다 (iOS `bgra8unorm`, Android `rgba8unorm`).
+- 데모 번들을 다시 만들었으면(`cd Demo && npm run sync`) Android 앱은 **다시 빌드만** 하면 된다 —
+  번들을 복사하지 않고 iOS 데모의 Resources를 읽는다.
