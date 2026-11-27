@@ -107,7 +107,7 @@ Dawn은 `COPY_DST` 없는 버퍼라 큐 쓰기로는 통과할 수 없다)·
 
 | 자리 | 백엔드 | 플랫폼 | 실행 |
 |---|---|---|---|
-| `iOS/Tests/LynxWebGPUTests/ConformanceTests` | Metal | **macOS** | `swift test` (회귀 훅에 포함) |
+| `iOS/Tests/LynxWebGPUTests/ConformanceTests` | Metal | **macOS** | `swift test` (회귀 스크립트에 포함) |
 | `iOS/Projects/WebGPUDemo/Tests` (스킴 `WebGPUCheck`) | Metal | **iOS** | 아래 xcodebuild |
 | `iOS/Projects/DawnCheck/Tests` (스킴 `DawnCheck`) | Dawn | **iOS** | 아래 xcodebuild |
 
@@ -133,7 +133,7 @@ macOS의 `swift test`에서는 같은 스위트가 31/31이다.
 
 `iOS/Examples/ExternalRuntime`은 저장소 **밖** 백엔드의 시야 — `LynxWebGPUCore`와
 `LynxWebGPUConformance` product만 링크하고 Metal 엔진은 못 보는 — 를 흉내 내는 중첩
-패키지다. **Core의 public 표면을 바꾼 뒤에는 이것도 돌려 본다** (회귀 훅에는 없다 — 빌드
+패키지다. **Core의 public 표면을 바꾼 뒤에는 이것도 돌려 본다** (회귀 스크립트에는 없다 — 빌드
 비용 때문). 여기서 깨지면 외부 구현자가 깨진다:
 
 ```zsh
@@ -370,9 +370,11 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 
 새 기능을 넣으면 위 표에 행을 추가하고 같은 컨벤션으로 테스트를 쓴다.
 
-## 6-1. 회귀 훅 (자동)
+## 6-1. 회귀 스크립트 (직접 돌린다)
 
-작업이 끝날 때 `.claude/hooks/regression.sh`가 돈다 (Stop 훅). 변경이 없으면 건너뛴다.
+작업을 마치기 전에 `.claude/hooks/regression.sh`를 직접 돌린다. 변경이 없으면 건너뛴다.
+(예전에는 Stop 훅으로 자동 실행했으나, 에이전트 여럿이 동시에 일할 때 턴이 끝날 때마다
+`swift test`가 겹쳐 뺐다.)
 
 | 검사 | 왜 |
 |---|---|

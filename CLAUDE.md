@@ -24,7 +24,7 @@ swift test --filter LynxWebGPUShaderTests    # WGSL → MSL 트랜스파일러�
 swift test --filter RenderPipelineTests      # GPU 오프스크린 렌더 검증
 swift test --filter ConformanceTests         # 적합성 스위트(31검사) — 런타임 무관 계약
 
-# 외부 백엔드 주입 검증 — Core의 public 표면을 바꿨으면 반드시 (회귀 훅에는 없다)
+# 외부 백엔드 주입 검증 — Core의 public 표면을 바꿨으면 반드시 (회귀 스크립트에는 없다)
 swift build --package-path iOS/Examples/ExternalRuntime
 swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check
 
@@ -185,9 +185,11 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 
 태그를 문서 갱신 커밋 **뒤에** 옮기는 것을 잊지 말 것 (`git tag -f <버전> HEAD`).
 
-## 회귀 테스트 훅
+## 회귀 테스트
 
-작업이 끝날 때 `.claude/hooks/regression.sh`가 자동으로 돈다 (`.claude/settings.json`의 Stop 훅).
+**작업을 마치기 전에 `.claude/hooks/regression.sh`를 직접 돌린다.** 자동으로 돌지 않는다 —
+예전에는 Stop 훅이었는데, 에이전트의 턴이 끝날 때마다(서브에이전트 포함) 돌아서 여럿이 동시에
+일하면 `swift test`가 겹쳐 전체가 느려졌다. 추적되지 않는 파일만 있어도 "변경 있음"으로 본다.
 **변경이 없으면 건너뛴다.** 도는 것:
 
 1. `npm run typecheck` — JSDoc이 빠지면 여기서 걸린다
@@ -217,7 +219,7 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   단 `CAMetalLayer` 프로퍼티 설정은 메인 스레드 전용이라 **비동기**로 넘긴다 (`main.sync`는 교착 위험 — `WGPUMetalLayerSurface` 참고).
 - **`JS/webgpu.js`를 고치면 JSDoc을 반드시 함께 쓰거나 갱신한다.** 공개 선언 `JS/webgpu.d.ts`는
   손으로 쓰는 파일이 아니라 **JSDoc에서 뽑아내는 산출물**이다 (`cd JS && npm run types`).
-  - **고쳤으면 반드시 이 두 개를 직접 돌린다** — 훅이 대신해 주지 않는다:
+  - **고쳤으면 반드시 이 두 개를 직접 돌린다** — 대신해 주는 것이 없다:
     ```zsh
     cd JS && npm run typecheck   # JSDoc이 빠졌으면 여기서 걸린다
     cd JS && npm run types       # webgpu.d.ts 재생성
@@ -290,5 +292,5 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 - **`swift test`는 시뮬레이터의 데모 앱을 끄고 돌린다.** 60fps 씬이 같은 Mac GPU를 쓰는 동안에는
   `QuerySetTests/test_timestampsIncreaseAcrossAPassBoundary`(GPU 타임스탬프 카운터)가 간헐적으로
   실패한다 — 코드 문제가 아니라 카운터 샘플링 경합이다. `xcrun simctl terminate <device> org.lynxwebgpu.demo`
-  후에는 재현되지 않는다 (Stop 훅의 회귀 테스트도 같은 이유로 막힐 수 있다).
+  후에는 재현되지 않는다 (회귀 스크립트도 같은 이유로 막힐 수 있다).
 - 임시 산출물(빌드 로그, 렌더 덤프 PNG 등)은 `.tmp/` 아래에 둔다 (git-ignored).
