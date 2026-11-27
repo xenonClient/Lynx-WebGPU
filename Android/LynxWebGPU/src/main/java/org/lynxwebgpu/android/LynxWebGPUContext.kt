@@ -1,5 +1,6 @@
 package org.lynxwebgpu.android
 
+import java.util.concurrent.atomic.AtomicBoolean
 import org.lynxwebgpu.android.dawn.DawnBackend
 import org.lynxwebgpu.core.WGPUBackendEngine
 import org.lynxwebgpu.core.WGPUFrameCoordinator
@@ -45,13 +46,25 @@ class LynxWebGPUContext private constructor(
     /** How many GPU objects are alive natively — growing every frame means a missing `destroy()`. */
     val liveObjectCount: Int get() = engine.liveObjectCount
 
+    private val closed = AtomicBoolean(false)
+
     /**
-     * Discards every GPU object and then the device itself. The runtime must not be used afterwards.
+     * Discards every canvas surface, every GPU object and then the device itself. The runtime must not
+     * be used afterwards. Calling it again does nothing.
      *
      * `reset()` alone (what `LynxWebGPUHost.detach()` calls) keeps the device, so the same runtime can
      * serve the next page; this is the end of the runtime's life.
+     *
+     * **The canvases go first.** `reset()` deliberately leaves them alone — a canvas belongs to the UI
+     * tree, not to the page's GPU objects — so a surface the engine still holds would never get its
+     * `release()` once the device under it is gone: its swapchain and its hold on the native window
+     * would simply be abandoned. Elements normally detach themselves before this is called (the view
+     * is destroyed first); this covers the ones that have not, and an offscreen canvas has no element
+     * to do it at all.
      */
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        for (identifier in engine.registeredSurfaceIdentifiers) engine.detachCanvas(identifier)
         engine.reset()
         backend.close()
     }
