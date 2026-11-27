@@ -353,7 +353,7 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 
 ### 5-1. 스레딩·수명 규약
 
-원본은 `WebGPURuntime`(Sources/LynxWebGPUCore/WebGPURuntime.swift)의 문서 주석이다. 요약:
+원본은 `WebGPURuntime`(iOS/Sources/LynxWebGPUCore/WebGPURuntime.swift)의 문서 주석이다. 요약:
 
 | 멤버 | 스레드 | 비고 |
 |---|---|---|
@@ -433,5 +433,5 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
    Metal(`WGPUMetalBackend`)과 Dawn(`DawnBackend`)을 함께 채울 것.
 4. JS shim이 같은 이름으로 싣는지 확인한다.
 5. **§4의 표에 행을 더한다.** 여기 없는 op은 다른 런타임에서 구현되지 않는다.
-6. 적합성 검사(`Sources/LynxWebGPUConformance`)나 계약 테스트(`Tests/LynxWebGPUTests`)를
+6. 적합성 검사(`iOS/Sources/LynxWebGPUConformance`)나 계약 테스트(`iOS/Tests/LynxWebGPUTests`)를
    더한다 — 런타임을 갈아끼워도 같은 결과가 나오는지 보는 자리다.

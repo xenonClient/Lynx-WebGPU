@@ -39,7 +39,7 @@ startFrameLoop(() => {
 ```
 
 이것으로 **엔진**(`LynxWebGPU`)이 들어온다. 아래 `LynxWebGPUHost`처럼 Lynx와 맞물리는 타입은
-`Sources/LynxWebGPUBridge/`의 **네 파일을 앱 쪽 타깃에 넣어** 쓴다 — Lynx SDK의 버전·배포처를
+`iOS/Sources/LynxWebGPUBridge/`의 **네 파일을 앱 쪽 타깃에 넣어** 쓴다 — Lynx SDK의 버전·배포처를
 앱이 정할 수 있게 하기 위해서다 (`docs/LYNX-INTEGRATION.md` §2, 데모가 그 본보기다).
 
 호스트 앱 연동은 세 단계다. **런타임(GPU 백엔드)은 앱이 넣는다** — 브리지는
@@ -172,7 +172,7 @@ cd JS && npm test    # JS shim (의존성 없음)
 
 ## 데모 앱
 
-`Projects/WebGPUDemo`에 Tuist 데모 호스트 앱과 Lynx 번들 **25종**이 들어 있다. 앱을 켜면 씬 목록이 뜨고,
+`iOS/Projects/WebGPUDemo`에 Tuist 데모 호스트 앱과 Lynx 번들 **25종**이 들어 있다. 앱을 켜면 씬 목록이 뜨고,
 각 씬은 오프스크린 하네스가 자동 검증하는 기능과 1:1로 대응한다 — 회전 삼각형, 3D 큐브(깊이 테스트),
 입자 4096개(컴퓨트 + 인스턴싱), 텍스처·샘플러, **동적 텍스처(CPU 플라스마를 매 프레임 `writeTexture`로)**,
 알파 블렌딩, **스텐실 마스크(`stencil8` 단독 포맷)**, **GPU-driven 렌더링(컴퓨트가 정한 개수로 간접 드로우)**,
@@ -185,7 +185,7 @@ cd JS && npm test    # JS shim (의존성 없음)
 전부 60fps로 돌며 Lynx의 `<text>` HUD가 캔버스 위에 합성된다.
 
 ```zsh
-mise exec -- tuist generate --no-open
+mise exec -- tuist generate --path iOS --no-open
 # Xcode에서 WebGPUDemo 실행, 또는
 xcrun simctl launch <device> org.lynxwebgpu.demo                  # 씬 목록
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # 바로 진입
@@ -202,15 +202,15 @@ Swift 6 언어 모드를 쓰는 앱에서도 그대로 링크된다.
 **Lynx SDK는 이 패키지가 가져오지 않는다** — 앱이 고른 것을 쓴다 (외부 의존성 0).
 데모 앱은 [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)를
 직접 물고 있다 (device + simulator 슬라이스 포함) — 이는 **데모의 선택**이지 라이브러리의
-요구사항이 아니다. 다른 저장소·버전으로 바꾸려면 `Projects/WebGPUDemo/Project.swift`만 고치면 된다.
+요구사항이 아니다. 다른 저장소·버전으로 바꾸려면 `iOS/Projects/WebGPUDemo/Project.swift`만 고치면 된다.
 
 ## 참고
 
 - [Dawn](https://dawn.googlesource.com/dawn) (Google의 WebGPU 구현, BSD-3-Clause) — 명세 해석의
-  기준으로 참고했고, `Projects/DawnCheck`가 프리빌트 바이너리를 링크해 **같은 적합성 스위트로
+  기준으로 참고했고, `iOS/Projects/DawnCheck`가 프리빌트 바이너리를 링크해 **같은 적합성 스위트로
   교차 검증**한다. 라이브러리 product는 Dawn을 링크하지 않는다.
 - [react-native-webgpu](https://github.com/wcandillon/react-native-webgpu) (MIT) — 레이어 분할을
   참고했다 (`docs/extra/RN-WEBGPU-LAYERING.md`). 코드는 이식하지 않았다.
 
-데모·검증 앱을 배포할 때 실을 오픈소스 고지 원문은 [Projects/NOTICES.md](Projects/NOTICES.md)에
+데모·검증 앱을 배포할 때 실을 오픈소스 고지 원문은 [iOS/Projects/NOTICES.md](iOS/Projects/NOTICES.md)에
 모아 두었다 (라이브러리 product만 쓰면 해당 없음 — 외부 의존성 0).

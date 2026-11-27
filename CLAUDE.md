@@ -25,15 +25,15 @@ swift test --filter RenderPipelineTests      # GPU 오프스크린 렌더 검증
 swift test --filter ConformanceTests         # 적합성 스위트(31검사) — 런타임 무관 계약
 
 # 외부 백엔드 주입 검증 — Core의 public 표면을 바꿨으면 반드시 (회귀 훅에는 없다)
-swift build --package-path Examples/ExternalRuntime
-swift run --package-path Examples/ExternalRuntime external-runtime-check
+swift build --package-path iOS/Examples/ExternalRuntime
+swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check
 
 # iOS 적합성 — **같은 31검사를 두 백엔드 모두** 시뮬레이터에서 돌린다 (docs/TESTING.md §2-1).
 # `swift test`는 macOS라 드라이버·GPU 패밀리가 다르다. 실려 나가는 곳은 iOS이므로 여기서도 잰다.
 # 데모와 **같은 워크스페이스**다 — 위의 tuist generate가 스킴 넷(WebGPUDemo·WebGPUCheck·DawnCheck·DawnDemo)을 다 만든다.
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli test  # Metal
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli test  # Dawn
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
@@ -54,8 +54,8 @@ swift build --scratch-path .build-ios-device --sdk "$(xcrun --sdk iphoneos --sho
 # 브리지를 고쳤으면 반드시 아래 xcodebuild까지 돌릴 것.
 
 # 데모 호스트 앱 (Tuist) — 브리지 검증 + 눈으로 확인
-mise exec -- tuist generate --no-open
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
+mise exec -- tuist generate --path iOS --no-open
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
   -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
 xcrun simctl launch <device> org.lynxwebgpu.demo               # 씬 목록 화면
@@ -63,7 +63,7 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo wgsl    # 바로 진입 (
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo interactive -cardTilt 0.42  # 카드를 고정 각도로
 
 # 데모 Lynx 번들 다시 만들기
-cd Projects/WebGPUDemo/DemoSrc && mise exec -- npm run sync
+cd Demo && mise exec -- npm run sync
 
 # 외부 WGSL 코퍼스 호환성 리포트 (트랜스파일러를 크게 고친 뒤 반드시)
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
@@ -105,7 +105,7 @@ LynxWebGPUBridge  ← Core, Lynx                NativeModule(`NativeModules.WebG
   Dawn `DawnBackend`가 같은 엔진 위에서 실제로 그렇게 돈다).
 - **Lynx 심볼(`LynxModule`, `LynxUI` 등)은 LynxWebGPUBridge 안에서만** 참조하고 반드시 `#if canImport(Lynx)` 가드 안에 둔다.
   **이 패키지는 Lynx를 의존성으로 가져오지 않는다** — 버전·배포처를 앱이 정하게 하기 위해서다
-  (`docs/LYNX-INTEGRATION.md` §1). 그래서 `Sources/LynxWebGPUBridge/`는 **SPM 타깃이 아니고**,
+  (`docs/LYNX-INTEGRATION.md` §1). 그래서 `iOS/Sources/LynxWebGPUBridge/`는 **SPM 타깃이 아니고**,
   Lynx가 보이는 앱 쪽 타깃(데모의 Tuist 타깃 · 앱 타깃 직접)에서 컴파일된다. `swift build`로는 가드가 꺼진 채 지나가므로 **브리지 수정은 데모 앱 빌드로 확인**할 것.
 - **MSL 방출은 셰이더 모듈 생성 시점이 아니라 파이프라인 생성 시점에** 한다. `@group/@binding` → Metal 인덱스 배정이
   파이프라인 레이아웃에 달려 있기 때문이다 (Dawn이 셰이더를 레이아웃마다 다시 컴파일하는 것과 같은 이유).
@@ -113,8 +113,14 @@ LynxWebGPUBridge  ← Core, Lynx                NativeModule(`NativeModules.WebG
 
 ## Directory Structure
 
+**루트에는 플랫폼 공용 자산만 둔다** (`JS/` · `Demo/` · `docs/` · `Examples/HelloTriangle.tsx`).
+Swift로 쓴 것(엔진·브리지·테스트·데모 호스트 앱·Tuist 설정)은 전부 `iOS/` 아래다 — macOS 개발 루프용
+코드도 여기 들어 있다. 명령은 **저장소 루트에서** 돌린다 (`swift build` · `tuist generate --path iOS`).
+
 ```
-Sources/
+Package.swift            — **루트에 남는다.** SPM은 패키지 URL의 루트에서만 매니페스트를 읽으므로 소스와 함께
+                          `iOS/`로 내릴 수 없다 (제약에 따른 타협이다). 타깃마다 `path:`로 `iOS/` 아래를 가리킨다.
+iOS/Sources/
 ├── LynxWebGPUCore/     — WGPUEnums / WGPUDescriptors / WGPUCommands(op 인자) /
 │                         WGPUCommand(op → 케이스 디스패치 표) / WGPUValueReader
 │                         WGPUHandle / WGPUError / WGPUAssetProvider
@@ -139,8 +145,8 @@ Sources/
 │                         검사는 여기 들어올 수 없다 (다른 런타임에서 안 돈다)
 ├── LynxWebGPUBridge/   — LynxWebGPUHost / WebGPUNativeModule / WebGPUCanvasUI / WebGPUFrameTicker
 └── (다른 백엔드)        — 이 저장소 밖. `WGPUBackend` 동사를 구현해 `WGPUBackendEngine`에
-                          얹으면 오케스트레이션 없이 런타임이 된다 (Projects/DawnCheck가 실물)
-Tests/
+                          얹으면 오케스트레이션 없이 런타임이 된다 (iOS/Projects/DawnCheck가 실물)
+iOS/Tests/
 ├── LynxWebGPUCoreTests/    — 디스크립터·커맨드 디코딩, 핸들 레지스트리, 와이어 정책, 프레임 회계
 ├── LynxWebGPUShaderTests/  — 트랜스파일 + **실제 Metal 컴파일러 통과 검증**(MetalCompilerHarness)
 └── LynxWebGPUTests/        — 오프스크린 GPU 렌더 검증(RenderHarness) + 커맨드 해석기 계약
@@ -148,17 +154,19 @@ JS/                     — webgpu.js(클라이언트 shim) / webgpu.d.ts(**JSDo
                           lynx-env.d.ts(호스트 전역·네이티브 모듈 선언) · tsconfig.json(검사·선언 생성 전용)
                           tests/(node:test — 코덱·캔버스 크기·수명)
 Examples/HelloTriangle.tsx  — ReactLynx 최소 예제
-Examples/ExternalRuntime/   — 외부 백엔드 주입 검증 픽스처 (Core+Conformance만 링크하는 중첩 SPM)
-Projects/WebGPUDemo/    — Tuist 데모 호스트 앱 (Sources/) + 데모 번들 rspeedy 소스 (DemoSrc/)
+iOS/Examples/ExternalRuntime/   — 외부 백엔드 주입 검증 픽스처 (Core+Conformance만 링크하는 중첩 SPM)
+Demo/                   — 데모 번들 rspeedy 소스. **플랫폼 공용**이라 루트에 둔다 — 같은 번들을 모든
+                          호스트 앱이 그대로 싣는다. `npm run sync`가 iOS 데모의 Resources/로 복사한다.
+iOS/Projects/WebGPUDemo/    — Tuist 데모 호스트 앱 (Sources/) + 번들 사본 (Resources/ — `Demo/`의 빌드 산출물)
                           Tools/ — 빌드 시점 애셋 변환 (HDR HEIC → GPU가 바로 먹는 바이너리)
                           Tests/ — **Metal 런타임의 iOS 적합성·하드닝** (스킴 WebGPUCheck).
                           DawnCheck와 같은 스위트를 같은 목적지에서 돌린다 — 기본 백엔드가
                           실험 백엔드보다 검증이 얇아지지 않게.
-Projects/DawnCheck/     — 진짜 Dawn 위의 백엔드 (루트 워크스페이스의 별도 프로젝트, 시뮬레이터
+iOS/Projects/DawnCheck/     — 진짜 Dawn 위의 백엔드 (`iOS/` 워크스페이스의 별도 프로젝트, 시뮬레이터
                           전용). DawnBackend가 `WGPUBackend`를 구현하고 공유 엔진에 얹힌다.
                           스킴 둘: DawnCheck(오프스크린 적합성 31검사) ·
                           DawnDemo(화면 실증 앱 — 데모 씬·브리지·JS 무변경, 런타임만 Dawn)
-Tuist.swift · Workspace.swift — 데모 앱 전용. 라이브러리 자체는 SPM만으로 완결된다
+iOS/Tuist.swift · iOS/Workspace.swift — 데모 앱 전용. 라이브러리 자체는 SPM만으로 완결된다
 docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION / JS-AUTHORING / TESTING
 .claude/skills/         — webgpu-command / wgsl-feature / gpu-smoke
 ```
@@ -184,7 +192,7 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 
 1. `npm run typecheck` — JSDoc이 빠지면 여기서 걸린다
 2. `webgpu.d.ts` 드리프트 — 다시 뽑아 보고 달라지면 실패 (구현보다 뒤처졌다는 뜻)
-3. 데모 사본(`DemoSrc/src/webgpu.js`) 드리프트
+3. 데모 사본(`Demo/src/webgpu.js`) 드리프트
 4. `npm test` · `swift test`
 
 층이 넷이라(엔진 · shim · 트랜스파일러 · 데모 번들) 한 층만 고치고 넘어가면 조용히 어긋난다.
@@ -216,13 +224,13 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
     ```
     타입 없이 커밋하면 `npm run typecheck`가 CI/다음 작업에서 터지고, `npm run types`를
     빠뜨리면 공개 선언이 구현보다 뒤처진다 (지금까지 실제로 반복된 드리프트다).
-  - **파일에 `// @ts-check`를 넣지 말 것.** 데모(`Projects/WebGPUDemo/DemoSrc/src/`)가 이 파일을
+  - **파일에 `// @ts-check`를 넣지 말 것.** 데모(`Demo/src/`)가 이 파일을
     복사해 쓰는데 거기엔 `lynx-env.d.ts`가 없어 빌드가 깨진다. 검사는 `JS/tsconfig.json`의
     `checkJs`가 켠다.
   - 호스트 전역(`NativeModules.WebGPU` 등)의 시그니처는 `JS/lynx-env.d.ts`에 있고,
     **`WebGPUNativeModule.swift`의 `methodLookup`과 짝이 맞아야 한다.** 한쪽만 고치면 런타임에 깨진다.
   - shim을 고쳤으면 데모 사본도 맞춘다:
-    `cp JS/webgpu.js JS/webgpu.d.ts Projects/WebGPUDemo/DemoSrc/src/`
+    `cp JS/webgpu.js JS/webgpu.d.ts Demo/src/`
 - **호스트가 넘긴 페이로드는 `WGPUValueReader`에 바로 넣지 말고 `WGPUPayload.materialize(_:)`를 먼저 거친다.**
   `NSDictionary`를 `[String: Any]`로 받으면 최상위 한 겹만 네이티브로 옮겨지고, 중첩 컨테이너는
   호스트 소유 객체를 가리키는 창으로 남는다 — 배치 후반의 명령이 그 창을 읽다가 죽는다
@@ -248,7 +256,7 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   로컬 테스트는 통과하는데 실제 셰이더 통과율이 내려가는 변경이 실제로 있었다.
 - WGSL 식별자가 MSL 예약어(`texture` `sampler` `device` `char` …)와 충돌하면 방출기가 이름을 바꾼다.
   **선언과 사용처가 같은 `MSLTypeMapping.identifier(_:)`를 거쳐야** 한다 — 한쪽만 고치면 조용히 깨진다.
-- 데모 앱에 **소스나 리소스 파일을 추가/삭제한 뒤에는 반드시 `mise exec -- tuist generate`** 로 재생성한다.
+- 데모 앱에 **소스나 리소스 파일을 추가/삭제한 뒤에는 반드시 `mise exec -- tuist generate --path iOS`** 로 재생성한다.
   소스를 빠뜨리면 "cannot find type in scope"로 깨지고, **번들(.lynx.bundle)을 빠뜨리면 앱이 조용히
   "…lynx.bundle is not in the app bundle"을 띄운다** — glob은 생성 시점에 펼쳐진다. 라이브러리 쪽은 SPM이라 재생성이 필요 없다.
 - **iOS 시뮬레이터는 간접 드로우·디스패치를 지원하지 않는다** (Apple GPU family 2로 보고 —

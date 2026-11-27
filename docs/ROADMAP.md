@@ -174,6 +174,6 @@ limits 노출은 **이미 끝났다**(위 표의 첫 행). 남은 기준은 색�
    픽셀 단언 (셰이더 문법 변경이 없으므로).
 2. `cd JS && npm test` 통과 (shim을 바꾼 경우).
 3. iOS 크로스 빌드 (`swift build --scratch-path .build-ios --sdk … --triple …`) 통과.
-4. 데모 번들 재생성(`npm run sync`) + **씬을 추가했다면 `tuist generate`** (glob은 생성 시점에 펼쳐진다).
+4. 데모 번들 재생성(`npm run sync`) + **씬을 추가했다면 `tuist generate --path iOS`** (glob은 생성 시점에 펼쳐진다).
 5. `WEBGPU-API.md` §8 미지원 표에서 해당 행 제거, `TESTING.md` 커버리지 표에 행 추가.
 6. 커밋은 기능당 1개 이상, `feat:` 타입 한국어 요약 (`CLAUDE.md` Git Conventions).

@@ -60,15 +60,15 @@ swift build --scratch-path .build-ios --sdk "$(xcrun --sdk iphonesimulator --sho
 **브리지를 고쳤으면 데모 앱 빌드가 유일한 컴파일 검증**이다:
 
 ```zsh
-mise exec -- tuist generate --no-open
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
+mise exec -- tuist generate --path iOS --no-open
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
   -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
 ```
 
 ## 2-1. 적합성 스위트 — 런타임을 갈아끼워도 도는 검사
 
-`Sources/LynxWebGPUConformance`는 **테스트 타깃이 아니라 라이브러리**다. SPM의 테스트 타깃은
+`iOS/Sources/LynxWebGPUConformance`는 **테스트 타깃이 아니라 라이브러리**다. SPM의 테스트 타깃은
 다른 패키지가 가져다 쓸 수 없으므로, 저장소 밖에서 만든 런타임(예: Dawn 위에 얹은 구현)이
 같은 스위트로 자신을 증명할 수 있게 하려면 라이브러리여야 한다.
 
@@ -107,9 +107,9 @@ Dawn은 `COPY_DST` 없는 버퍼라 큐 쓰기로는 통과할 수 없다)·
 
 | 자리 | 백엔드 | 플랫폼 | 실행 |
 |---|---|---|---|
-| `Tests/LynxWebGPUTests/ConformanceTests` | Metal | **macOS** | `swift test` (회귀 훅에 포함) |
-| `Projects/WebGPUDemo/Tests` (스킴 `WebGPUCheck`) | Metal | **iOS** | 아래 xcodebuild |
-| `Projects/DawnCheck/Tests` (스킴 `DawnCheck`) | Dawn | **iOS** | 아래 xcodebuild |
+| `iOS/Tests/LynxWebGPUTests/ConformanceTests` | Metal | **macOS** | `swift test` (회귀 훅에 포함) |
+| `iOS/Projects/WebGPUDemo/Tests` (스킴 `WebGPUCheck`) | Metal | **iOS** | 아래 xcodebuild |
+| `iOS/Projects/DawnCheck/Tests` (스킴 `DawnCheck`) | Dawn | **iOS** | 아래 xcodebuild |
 
 `swift test`는 macOS다 — 드라이버도 GPU 패밀리도 iOS와 다르다. **정작 실려 나가는 곳은
 iOS**이므로 기본 백엔드(Metal)도 거기서 재야 한다. 이 칸이 비어 있던 동안에는 실험
@@ -120,8 +120,8 @@ iOS**이므로 기본 백엔드(Metal)도 거기서 재야 한다. 이 칸이 �
 Metal 검증 레이어는 잘못된 인자에 `assert`로 프로세스를 죽이지만 Dawn은 오류를 돌려준다.
 
 ```zsh
-mise exec -- tuist generate --no-open   # 스킴: WebGPUDemo · WebGPUCheck · DawnCheck · DawnDemo
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
+mise exec -- tuist generate --path iOS --no-open   # 스킴: WebGPUDemo · WebGPUCheck · DawnCheck · DawnDemo
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli test
 ```
 
@@ -131,26 +131,26 @@ macOS의 `swift test`에서는 같은 스위트가 31/31이다.
 
 ### 외부 주입 검증 픽스처
 
-`Examples/ExternalRuntime`은 저장소 **밖** 백엔드의 시야 — `LynxWebGPUCore`와
+`iOS/Examples/ExternalRuntime`은 저장소 **밖** 백엔드의 시야 — `LynxWebGPUCore`와
 `LynxWebGPUConformance` product만 링크하고 Metal 엔진은 못 보는 — 를 흉내 내는 중첩
 패키지다. **Core의 public 표면을 바꾼 뒤에는 이것도 돌려 본다** (회귀 훅에는 없다 — 빌드
 비용 때문). 여기서 깨지면 외부 구현자가 깨진다:
 
 ```zsh
-swift build --package-path Examples/ExternalRuntime                      # 컴파일 검증
-swift run --package-path Examples/ExternalRuntime external-runtime-check # 31검사 전수 판정 검증
+swift build --package-path iOS/Examples/ExternalRuntime                      # 컴파일 검증
+swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check # 31검사 전수 판정 검증
 ```
 
-### Dawn 연동 검증 — `Projects/DawnCheck`
+### Dawn 연동 검증 — `iOS/Projects/DawnCheck`
 
-**진짜 Dawn 위의 `WebGPURuntime` 구현**을 같은 스위트에 거는, **루트 워크스페이스의 별도
+**진짜 Dawn 위의 `WebGPURuntime` 구현**을 같은 스위트에 거는, **`iOS/` 워크스페이스의 별도
 프로젝트**다 (`Workspace.swift` — 데모 로직과는 완전히 분리, 스킴만 추가된다).
 [Dawn-xcFramework](https://github.com/xenonClient/Dawn-xcFramework) 프리빌트 바이너리를 쓰고,
 iOS 전용이라 실행은 시뮬레이터 유닛테스트다:
 
 ```zsh
-mise exec -- tuist generate --no-open        # 스킴 셋: WebGPUDemo · DawnCheck · DawnDemo
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace \
+mise exec -- tuist generate --path iOS --no-open        # 스킴 셋: WebGPUDemo · DawnCheck · DawnDemo
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace \
   -scheme DawnCheck -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
   -derivedDataPath .derivedData-cli test
 ```
@@ -169,7 +169,7 @@ DawnWebGPURuntime())` — Metal 백엔드 `LynxWebGPU`는 링크하지 않는다
 `WGPUSurfaceSourceMetalLayer`, in-flight 페이싱은 Core의 `WGPUFrameCoordinator` 그대로다:
 
 ```zsh
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace \
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace \
   -scheme DawnDemo -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
   -derivedDataPath .derivedData-cli build
@@ -322,7 +322,7 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 
 ## 5. 컨벤션
 
-- 테스트 파일은 대상 타입/영역당 1개, 각 모듈 `Tests/` 아래.
+- 테스트 파일은 대상 타입/영역당 1개, 각 모듈 `iOS/Tests/` 아래.
 - 메서드 명명: `test_<대상동작>_<조건>_<기대결과>` — **영문 lowerCamelCase**.
   예: `test_aScalarAfterVec3UsesAPackedVectorAndPaddingToMatchTheWGSLLayout`
 - GPU가 필요한 테스트는 `setUpWithError`에서 `XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, …)`.
@@ -378,7 +378,7 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 |---|---|
 | `npm run typecheck` | JSDoc 누락은 여기서만 걸린다 |
 | `webgpu.d.ts` 드리프트 | 공개 선언은 **JSDoc에서 뽑는 산출물**이다 — 실제로 반복된 드리프트 |
-| 데모 사본 드리프트 | `DemoSrc/src/webgpu.js`가 원본과 다르면 데모만 옛 동작을 한다 |
+| 데모 사본 드리프트 | `Demo/src/webgpu.js`가 원본과 다르면 데모만 옛 동작을 한다 |
 | `npm test` · `swift test` | — |
 
 데모 앱 빌드·시뮬레이터 실행은 **일부러 뺐다** (몇 분). 브리지나 씬을 고쳤으면 §8을 직접 돌린다.
@@ -444,7 +444,7 @@ LYNXWEBGPU_WGSL_CORPUS=… LYNXWEBGPU_WGSL_DUMP=/tmp/msl swift test --filter Sam
 
 ## 8. 데모 호스트 앱
 
-눈으로 확인해야 할 때는 Tuist로 만든 데모 앱을 쓴다 (`Projects/WebGPUDemo`).
+눈으로 확인해야 할 때는 Tuist로 만든 데모 앱을 쓴다 (`iOS/Projects/WebGPUDemo`).
 앱을 켜면 **씬 목록**이 뜨고, 각 행이 오프스크린 하네스가 자동 검증하는 기능과 1:1로 대응한다:
 
 | 씬 | 밟는 경로 |
@@ -482,8 +482,8 @@ LYNXWEBGPU_WGSL_CORPUS=… LYNXWEBGPU_WGSL_DUMP=/tmp/msl swift test --filter Sam
 **생성/해제 경로까지 함께 확인된다.**
 
 ```zsh
-mise exec -- tuist generate --no-open
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
+mise exec -- tuist generate --path iOS --no-open
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
   -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
 
@@ -501,8 +501,8 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo fog -altMode 1
 xcrun simctl io <device> screenshot .tmp/demo-cube.png
 ```
 
-번들 소스(JS/TSX)는 `Projects/WebGPUDemo/DemoSrc`이며, 고친 뒤에는 번들을 다시 만들어 넣는다:
+번들 소스(JS/TSX)는 `Demo`이며, 고친 뒤에는 번들을 다시 만들어 넣는다:
 
 ```zsh
-cd Projects/WebGPUDemo/DemoSrc && mise exec -- npm run sync   # build + Resources/ 로 복사
+cd Demo && mise exec -- npm run sync   # build + iOS/Projects/WebGPUDemo/Resources/ 로 복사
 ```

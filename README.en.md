@@ -39,7 +39,7 @@ Browser WebGPU code and WGSL shaders port over almost verbatim.
 ```
 
 That gives you the **engine** (`LynxWebGPU`). Types that touch Lynx — such as `LynxWebGPUHost` below —
-come from the **four files in `Sources/LynxWebGPUBridge/`, which you add to a target of your own**,
+come from the **four files in `iOS/Sources/LynxWebGPUBridge/`, which you add to a target of your own**,
 so that your app picks the Lynx SDK's version and distribution channel
 (see `docs/LYNX-INTEGRATION.md` §2; the demo app is the worked example).
 
@@ -177,7 +177,7 @@ cd JS && npm test    # JS shim (zero dependencies)
 
 ## Demo app
 
-`Projects/WebGPUDemo` contains a Tuist demo host app and **25 Lynx bundles**. The app opens with a scene list,
+`iOS/Projects/WebGPUDemo` contains a Tuist demo host app and **25 Lynx bundles**. The app opens with a scene list,
 and each scene maps 1:1 to a feature the offscreen harness verifies automatically — spinning triangle, 3D cube
 (depth testing), 4096 particles (compute + instancing), texture & sampler, **dynamic texture (CPU plasma via
 `writeTexture` every frame)**, alpha blending, **stencil masking (standalone `stencil8` format)**,
@@ -192,7 +192,7 @@ wipe off a GPU-drawn shelf and watch return — all inside the spec, so Dawn run
 Everything runs at 60 fps with Lynx `<text>` HUDs composited over the canvas.
 
 ```zsh
-mise exec -- tuist generate --no-open
+mise exec -- tuist generate --path iOS --no-open
 # Run WebGPUDemo from Xcode, or:
 xcrun simctl launch <device> org.lynxwebgpu.demo                  # scene list
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # jump straight in
@@ -209,16 +209,16 @@ graph is guarded by explicit locks rather than compiler isolation (see the comme
 **This package does not pull in the Lynx SDK** — the app supplies it (zero external dependencies).
 The demo app links [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)
 directly (device + simulator slices included); that is the **demo's** choice, not a library requirement.
-Point it at a different repo or version by editing `Projects/WebGPUDemo/Project.swift`.
+Point it at a different repo or version by editing `iOS/Projects/WebGPUDemo/Project.swift`.
 
 ## Acknowledgements
 
 - [Dawn](https://dawn.googlesource.com/dawn) (Google's WebGPU implementation, BSD-3-Clause) — consulted as
-  the reference for reading the spec; `Projects/DawnCheck` links its prebuilt binary to **cross-check this
+  the reference for reading the spec; `iOS/Projects/DawnCheck` links its prebuilt binary to **cross-check this
   implementation against the same conformance suite**. The library products do not link Dawn.
 - [react-native-webgpu](https://github.com/wcandillon/react-native-webgpu) (MIT) — its layering informed
   ours (`docs/extra/RN-WEBGPU-LAYERING.md`). No code was ported.
 
 The open-source notices to ship with the demo/verification apps are collected in
-[Projects/NOTICES.md](Projects/NOTICES.md) (not applicable if you only use the library products —
+[iOS/Projects/NOTICES.md](iOS/Projects/NOTICES.md) (not applicable if you only use the library products —
 zero external dependencies).
