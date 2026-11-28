@@ -339,6 +339,39 @@ class DawnBackendSmokeTest {
         releaseTwice(copied, mappable, seeded)
     }
 
+    /**
+     * The last `size % 4` bytes of a buffer whose size is not a multiple of 4 are out of Dawn's reach
+     * (a limit — see `DawnBackend.readBuffer`). A range that needs them is refused by name, not
+     * answered with zeros, and nothing Dawn would reject is sent to it; the rest of the buffer reads.
+     */
+    @Test
+    fun theUnreachableTailOfAnUnalignedBufferIsRefusedNotZeroed() {
+        val usages = listOf(
+            WGPUBufferUsage.CopyDst or WGPUBufferUsage.CopySrc,   // read through a staging copy
+            WGPUBufferUsage.CopyDst or WGPUBufferUsage.MapRead,   // mapped itself
+        )
+        val buffers = usages.map { usage ->
+            val buffer = backend.makeBuffer(WGPUBufferDescriptor(size = 6, usage = usage))
+            backend.writeBuffer(buffer, 0, byteArrayOf(9, 8, 7, 6))
+
+            var delivered: WGPUResult<ByteArray>? = null
+            backend.readBuffer(buffer, 0, 6) { delivered = it }
+            val refusal = delivered as? WGPUResult.Failure
+            assertNotNull("a read that needs the tail is refused on the spot — got $delivered", refusal)
+            assertTrue(refusal!!.error.message, refusal.error.message.contains("not a multiple of 4"))
+
+            assertArrayEquals("the part Dawn can reach still reads", byteArrayOf(8, 7, 6), read(buffer, 1, 3))
+
+            // An empty range has nothing to fetch — even one that starts inside the tail.
+            delivered = null
+            backend.readBuffer(buffer, 6, 0) { delivered = it }
+            assertArrayEquals(ByteArray(0), delivered.bytes())
+            buffer
+        }
+        assertNoDiagnostics("reads around an unaligned tail")
+        releaseTwice(*buffers.toTypedArray())
+    }
+
     @Test
     fun aWriteMappingIsWrittenBackAtUnmap() {
         val buffer = backend.makeBuffer(

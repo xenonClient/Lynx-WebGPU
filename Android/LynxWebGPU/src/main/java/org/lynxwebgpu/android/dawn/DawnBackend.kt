@@ -525,13 +525,56 @@ class DawnBackend : WGPUBackend, AutoCloseable {
             return
         }
         // With MAP_READ, map directly; without it, copy through staging (which needs COPY_SRC).
-        if (source.usage.contains(WGPUBufferUsage.MapRead)) {
+        val mappable = source.usage.contains(WGPUBufferUsage.MapRead)
+        if (!mappable && !source.usage.contains(WGPUBufferUsage.CopySrc)) {
+            deliver(WGPUResult.Failure(WGPUError.validation("readBuffer needs either MAP_READ or COPY_SRC usage")))
+            return
+        }
+        // The engine has already checked the range; the arithmetic below relies on it, so it is not
+        // taken on trust.
+        if (offset > source.size || length > source.size - offset) {
+            deliver(
+                WGPUResult.Failure(
+                    WGPUError.validation(
+                        "readBuffer range (offset $offset, length $length) lies outside the buffer (${source.size}B)"
+                    )
+                )
+            )
+            return
+        }
+        // An empty range has no bytes to wait for — and nothing to align.
+        if (length == 0L) {
+            deliver(WGPUResult.Success(ByteArray(0)))
+            return
+        }
+        // **A limit of WebGPU over Dawn, not a design choice.** Dawn copies between buffers and hands
+        // out mapped ranges in 4-byte units, so the last `size % 4` bytes of a buffer whose size is not
+        // a multiple of 4 can be reached by neither path below (a browser cannot map them either; iOS's
+        // Metal runtime can). The range is refused by name: widening it would run past the buffer, Dawn
+        // would reject the copy, and the read would come back as zeros reported as success — which is
+        // what this did before the check (seen on the emulator: `[9, 8, 7, 6, 0, 0]` read as six zeros).
+        // Reading those bytes would take a buffer that Dawn sees as padded to a multiple of 4; that
+        // loosens Dawn's own range validation for the buffer by up to 3 bytes, and has not been done.
+        val reachable = source.size - source.size % 4
+        if (offset + length > reachable) {
+            deliver(
+                WGPUResult.Failure(
+                    WGPUError.validation(
+                        "readBuffer cannot reach the last ${source.size - reachable} byte(s) of a buffer whose " +
+                            "size (${source.size}B) is not a multiple of 4 — Dawn copies and maps in 4-byte " +
+                            "units (asked for offset $offset, length $length). Size the buffer to a multiple of 4"
+                    )
+                )
+            )
+            return
+        }
+        if (mappable) {
             mapAndDeliver(
-                buffer = source.buffer, owner = source, mapSize = source.size,
+                buffer = source.buffer, owner = source, mapSize = reachable,
                 readOffset = offset, readLength = length,
                 releaseAfter = null, deliver = deliver,
             )
-        } else if (source.usage.contains(WGPUBufferUsage.CopySrc)) {
+        } else {
             // A buffer-to-buffer copy takes offsets and a size that are multiples of 4, and the range
             // asked for need be neither. The copy covers the range widened to those bounds; the caller's
             // bytes are cut back out of it once it is mapped.
@@ -559,8 +602,6 @@ class DawnBackend : WGPUBackend, AutoCloseable {
                 readOffset = offset - copyStart, readLength = length,
                 releaseAfter = staging, deliver = deliver,
             )
-        } else {
-            deliver(WGPUResult.Failure(WGPUError.validation("readBuffer needs either MAP_READ or COPY_SRC usage")))
         }
     }
 
