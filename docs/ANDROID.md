@@ -131,9 +131,6 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
   `Choreographer`는 그러지 않는다.
 - **오류 문구 속 숫자는 Swift 표기로 찍는다** (`nan` · `1e+20`). 같은 잘못된 값이 두 플랫폼에서 같은
   문구로 읽히게 하려는 것이다.
-- Dawn 백엔드가 iOS의 Swift 구현과 다르게 동작하는 곳이 둘 있다. 둘 다 Swift 쪽이 조용히 틀리던
-  자리다: 길이가 4의 배수가 아닌 `createBuffer` 초기 데이터(Swift는 버리고 Kotlin은 범위를 올려서
-  쓴다), 정렬되지 않은 offset · length의 `readBuffer`(Kotlin은 창을 넓혀 매핑하고 요청 범위를 잘라 준다).
 
 ## 3. 앱에 붙이기
 
@@ -241,6 +238,7 @@ adb exec-out screencap -p > shot.png
 | `colorSpace` · `toneMapping` | 적용하지 않고 `unsupported`를 한 번 낸다. 캔버스는 계속 그려진다 | 바인딩에서 색 관리는 표면 **생성** 옵션이다. configure 때 같은 창 위에 표면을 다시 만든다 |
 | 네이티브 창 참조 | 표면을 만들 때마다 `ANativeWindow` 참조가 하나 샌다. 바인딩에 `ANativeWindow_release`에 해당하는 것이 없다 | 자체 JNI 함수 하나를 더한다 (모듈에 NDK 빌드가 생긴다) |
 | `language: "msl"` | `unsupported`로 거부한다 | 없다. Metal 전용 op이고, 거부하는 것이 계약이다 (`docs/COMMAND-STREAM.md` §4-1) |
+| 크기가 4의 배수가 아닌 버퍼의 끝 바이트 | `readBuffer`가 끝 `size % 4`바이트를 필요로 하면 validation 오류로 거부한다(나머지 범위는 읽힌다). Dawn은 버퍼 간 복사와 매핑을 4바이트 단위로만 한다 — 브라우저도 못 읽는다. iOS의 Dawn 런타임도 같고, Metal 런타임만 읽는다 | Dawn 버퍼를 4의 배수로 올려 만든다. 그 버퍼에서는 Dawn의 범위 검증이 최대 3바이트 느슨해지므로 와이어 크기 기준 검사를 백엔드에 다시 넣어야 한다 |
 | `importSharedTexture` | `unsupported`로 거부한다 | 구현한다. 그 전까지는 `createImageBitmap` + `copyExternalImageToTexture`를 쓴다 |
 
 ### 5-2. 에뮬레이터와 Lynx 쪽 문제

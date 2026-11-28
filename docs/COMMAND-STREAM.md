@@ -430,6 +430,7 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 | `GPURenderPassColorAttachment.depthSlice` | 읽지 않는다 — 항상 0번 슬라이스에 그린다 |
 | `GPURenderPassDescriptor.maxDrawCount` | 무시한다 (드라이버 힌트) |
 | `setBindGroup`의 `Uint32Array` 오버로드 | 없다 — 배열 형태와 결과가 같고 브리지를 건널 때 어차피 배열로 펴진다 |
+| `readBuffer`와 크기가 4의 배수가 아닌 버퍼 | **런타임마다 다르다.** Dawn 런타임(iOS · Android)은 끝 `size % 4`바이트를 필요로 하는 범위를 validation 오류로 거부한다 — Dawn이 복사와 매핑을 4바이트 단위로만 하기 때문이고(한계다), 브라우저도 그 바이트를 읽지 못한다. Metal 런타임은 읽는다. 그 밖의 범위는 offset · size가 정렬되지 않아도 어느 런타임에서나 읽힌다. 되읽을 버퍼는 크기를 4의 배수로 잡을 것 |
 
 미지원 API 전체 목록은 `docs/WEBGPU-API.md` §8에 있다.
 
