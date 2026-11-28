@@ -262,7 +262,14 @@ final class DawnBackend: WGPUBackend {
             throw WGPUError.outOfMemory("failed to create the GPUBuffer")
         }
         if let data = descriptor.initialData, !data.isEmpty {
-            if let mapped = wgpuBufferGetMappedRange(buffer, 0, data.count) {
+            // Dawn hands out a mapped range only when its size is a multiple of 4, and the initial data
+            // need not be one (a 6-byte index list in an 8-byte buffer). Asking for exactly the data's
+            // length there gets no range at all and the data would be dropped without a word, so the
+            // range is rounded up — never past the buffer, whose own size Dawn has already required to
+            // be a multiple of 4 (it is mapped at creation). An invalid buffer has no range either way;
+            // Dawn reported that itself.
+            let rangeLength = min(descriptor.size, (data.count + 3) / 4 * 4)
+            if data.count <= rangeLength, let mapped = wgpuBufferGetMappedRange(buffer, 0, rangeLength) {
                 data.withUnsafeBytes { source in
                     guard let base = source.baseAddress else { return }
                     mapped.copyMemory(from: base, byteCount: data.count)
@@ -298,24 +305,67 @@ final class DawnBackend: WGPUBackend {
         deliver: @escaping (Result<Data, WGPUError>) -> Void
     ) {
         // With MAP_READ, map directly; without it, copy through staging (which needs COPY_SRC).
-        if buffer.usage.contains(.mapRead) {
+        let mappable = buffer.usage.contains(.mapRead)
+        guard mappable || buffer.usage.contains(.copySrc) else {
+            deliver(.failure(WGPUError.validation(
+                "readBuffer needs either MAP_READ or COPY_SRC usage"
+            )))
+            return
+        }
+        // The engine has already checked the range; the arithmetic below (and the unsigned
+        // conversions) rely on it, so it is not taken on trust.
+        guard offset >= 0, length >= 0, offset <= buffer.size, length <= buffer.size - offset else {
+            deliver(.failure(WGPUError.validation(
+                "readBuffer range (offset \(offset), length \(length)) lies outside the buffer (\(buffer.size)B)"
+            )))
+            return
+        }
+        // An empty range has no bytes to wait for — and nothing to align.
+        guard length > 0 else {
+            deliver(.success(Data()))
+            return
+        }
+        // **A limit of WebGPU over Dawn, not a design choice.** Dawn copies between buffers and hands
+        // out mapped ranges in 4-byte units, so the last `size % 4` bytes of a buffer whose size is not
+        // a multiple of 4 can be reached by neither path below (a browser cannot map them either; the
+        // Metal runtime can). The range is refused by name: widening it would run past the buffer, Dawn
+        // would reject the copy, and the read would come back as zeros reported as success. Reading
+        // those bytes would take a buffer that Dawn sees as padded to a multiple of 4; that loosens
+        // Dawn's own range validation for the buffer by up to 3 bytes, and has not been done.
+        let reachable = buffer.size - buffer.size % 4
+        guard offset + length <= reachable else {
+            deliver(.failure(WGPUError.validation(
+                "readBuffer cannot reach the last \(buffer.size - reachable) byte(s) of a buffer whose size "
+                    + "(\(buffer.size)B) is not a multiple of 4 — Dawn copies and maps in 4-byte units "
+                    + "(asked for offset \(offset), length \(length)). Size the buffer to a multiple of 4"
+            )))
+            return
+        }
+        if mappable {
             mapAndDeliver(
-                buffer: buffer.buffer, mapSize: buffer.size,
+                buffer: buffer.buffer, mapSize: reachable,
                 readOffset: offset, readLength: length,
                 releaseAfter: nil, deliver: deliver
             )
-        } else if buffer.usage.contains(.copySrc) {
+        } else {
+            // A buffer-to-buffer copy takes offsets and a size that are multiples of 4, and the range
+            // asked for need be neither. The copy covers the range widened to those bounds; the caller's
+            // bytes are cut back out of it once it is mapped.
+            let copyStart = offset - offset % 4
+            let copyLength = (offset + length + 3) / 4 * 4 - copyStart
             var descriptor = WebGPU.WGPUBufferDescriptor()
-            let alignedLength = (max(length, 0) + 3) / 4 * 4
-            descriptor.size = UInt64(alignedLength)
+            descriptor.size = UInt64(copyLength)
             descriptor.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead
-            guard let staging = wgpuDeviceCreateBuffer(device, &descriptor),
-                  let encoder = wgpuDeviceCreateCommandEncoder(device, nil) else {
+            let staging = wgpuDeviceCreateBuffer(device, &descriptor)
+            let encoder = wgpuDeviceCreateCommandEncoder(device, nil)
+            guard let staging, let encoder else {
+                if let staging { wgpuBufferRelease(staging) }
+                if let encoder { wgpuCommandEncoderRelease(encoder) }
                 deliver(.failure(WGPUError.outOfMemory("failed to create the readback staging buffer")))
                 return
             }
             wgpuCommandEncoderCopyBufferToBuffer(
-                encoder, buffer.buffer, UInt64(offset), staging, 0, UInt64(alignedLength)
+                encoder, buffer.buffer, UInt64(copyStart), staging, 0, UInt64(copyLength)
             )
             if let commandBuffer = wgpuCommandEncoderFinish(encoder, nil) {
                 var submission: WGPUCommandBuffer? = commandBuffer
@@ -324,14 +374,10 @@ final class DawnBackend: WGPUBackend {
             }
             wgpuCommandEncoderRelease(encoder)
             mapAndDeliver(
-                buffer: staging, mapSize: alignedLength,
-                readOffset: 0, readLength: length,
+                buffer: staging, mapSize: copyLength,
+                readOffset: offset - copyStart, readLength: length,
                 releaseAfter: staging, deliver: deliver
             )
-        } else {
-            deliver(.failure(WGPUError.validation(
-                "readBuffer needs either MAP_READ or COPY_SRC usage"
-            )))
         }
     }
 
@@ -346,13 +392,15 @@ final class DawnBackend: WGPUBackend {
     ) {
         final class MapContext {
             let buffer: WGPUBuffer
+            let mapSize: Int
             let readOffset: Int
             let readLength: Int
             let releaseAfter: WGPUBuffer?
             let deliver: (Result<Data, WGPUError>) -> Void
-            init(buffer: WGPUBuffer, readOffset: Int, readLength: Int,
+            init(buffer: WGPUBuffer, mapSize: Int, readOffset: Int, readLength: Int,
                  releaseAfter: WGPUBuffer?, deliver: @escaping (Result<Data, WGPUError>) -> Void) {
                 self.buffer = buffer
+                self.mapSize = mapSize
                 self.readOffset = readOffset
                 self.readLength = readLength
                 self.releaseAfter = releaseAfter
@@ -360,7 +408,7 @@ final class DawnBackend: WGPUBackend {
             }
         }
         let context = MapContext(
-            buffer: buffer, readOffset: readOffset, readLength: readLength,
+            buffer: buffer, mapSize: mapSize, readOffset: readOffset, readLength: readLength,
             releaseAfter: releaseAfter, deliver: deliver
         )
         var callbackInfo = WGPUBufferMapCallbackInfo()
@@ -375,21 +423,40 @@ final class DawnBackend: WGPUBackend {
                 )))
                 return
             }
-            guard context.readLength >= 0, let pointer = wgpuBufferGetConstMappedRange(
-                context.buffer, context.readOffset, context.readLength
-            ) else {
-                wgpuBufferUnmap(context.buffer)
+            let data = DawnBackend.copyMappedBytes(
+                context.buffer, mappedSize: context.mapSize,
+                offset: context.readOffset, length: context.readLength
+            )
+            wgpuBufferUnmap(context.buffer)
+            guard let data else {
                 context.deliver(.failure(WGPUError.backend(
                     "could not obtain the mapped range (offset \(context.readOffset), length \(context.readLength))"
                 )))
                 return
             }
-            let data = Data(bytes: pointer, count: context.readLength)
-            wgpuBufferUnmap(context.buffer)
             context.deliver(.success(data))
         }
         callbackInfo.userdata1 = Unmanaged.passRetained(context).toOpaque()
         _ = wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, mapSize, callbackInfo)
+    }
+
+    /// Copies `[offset, offset + length)` out of a buffer whose read mapping covers `[0, mappedSize)`.
+    /// Nil when the range does not lie inside the mapping.
+    ///
+    /// Dawn hands out a range only at an offset that is a multiple of 8 with a size that is a multiple
+    /// of 4, so the window asked for is widened to those bounds and the caller's bytes are cut out of
+    /// it (asking for the caller's range as it is fails for any other one).
+    private static func copyMappedBytes(
+        _ buffer: WGPUBuffer, mappedSize: Int, offset: Int, length: Int
+    ) -> Data? {
+        guard offset >= 0, length >= 0, offset <= mappedSize, length <= mappedSize - offset else { return nil }
+        if length == 0 { return Data() }
+        let windowStart = offset - offset % 8
+        let windowEnd = min(mappedSize, (offset + length + 3) / 4 * 4)
+        guard let window = wgpuBufferGetConstMappedRange(buffer, windowStart, windowEnd - windowStart) else {
+            return nil
+        }
+        return Data(bytes: window + (offset - windowStart), count: length)
     }
 
     /// `mapAsync(GPUMapMode.WRITE)` — a real Dawn write mapping of the MAP_WRITE buffer itself. The
