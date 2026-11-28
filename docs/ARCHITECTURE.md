@@ -110,11 +110,11 @@ JS/webgpu.js  ──{op:…}──▶  LynxWebGPUBridge  ──▶  WebGPURuntim
 switch)·명세 검증·오류 스코프·프레임 수명·매핑 게이트·직렬화 락을 전부 이행하고, 백엔드는
 **`WGPUBackend` 동사 프로토콜**(해석이 끝난 값으로 GPU API를 부르는 좁은 함수들)만 구현한다.
 `LynxWebGPUContext`는 그 엔진에 Metal 백엔드(`WGPUMetalBackend`)를 얹은 조합이고, Dawn
-백엔드(`Projects/DawnCheck`의 `DawnBackend`)도 같은 엔진 위에서 돈다 — 백엔드가 다시 쓰는
+백엔드(`iOS/Projects/DawnCheck`의 `DawnBackend`)도 같은 엔진 위에서 돈다 — 백엔드가 다시 쓰는
 것은 정말로 "인코딩"뿐이고, op을 더하면 프로토콜 요구가 늘어 컴파일러가 모든 백엔드의
 누락을 잡는다. 같은 그림을 그리는지는 적합성 스위트
-(`Sources/LynxWebGPUConformance` — 라이브러리 product)가 픽셀로 확인하고, 외부에서 이
-경계로 런타임을 만들 수 있다는 사실은 `Examples/ExternalRuntime`이 컴파일로 증명한다.
+(`iOS/Sources/LynxWebGPUConformance` — 라이브러리 product)가 픽셀로 확인하고, 외부에서 이
+경계로 런타임을 만들 수 있다는 사실은 `iOS/Examples/ExternalRuntime`이 컴파일로 증명한다.
 대체 가능 범위와 경계 재설계 경위는 `docs/extra/DAWN-BACKEND-REVIEW.md`.
 
 ### 스레딩

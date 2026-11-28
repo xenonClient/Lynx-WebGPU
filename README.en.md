@@ -5,6 +5,10 @@
 An SPM library that gives JS in a [Lynx](https://lynxjs.org) bundle **GPU access shaped like WebGPU**.
 It maps the [W3C WebGPU](https://www.w3.org/TR/webgpu/) object model and [WGSL](https://www.w3.org/TR/WGSL/) onto Metal.
 
+**There is an Android implementation too** (`Android/` — Kotlin, on [Dawn](https://github.com/google/dawn)).
+The same bundle runs unchanged. It has only been verified on an emulator so far —
+[docs/ANDROID.md](docs/ANDROID.md) (Korean).
+
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
 ```
@@ -39,7 +43,7 @@ Browser WebGPU code and WGSL shaders port over almost verbatim.
 ```
 
 That gives you the **engine** (`LynxWebGPU`). Types that touch Lynx — such as `LynxWebGPUHost` below —
-come from the **four files in `Sources/LynxWebGPUBridge/`, which you add to a target of your own**,
+come from the **four files in `iOS/Sources/LynxWebGPUBridge/`, which you add to a target of your own**,
 so that your app picks the Lynx SDK's version and distribution channel
 (see `docs/LYNX-INTEGRATION.md` §2; the demo app is the worked example).
 
@@ -70,6 +74,7 @@ Full instructions: [docs/LYNX-INTEGRATION.md](docs/LYNX-INTEGRATION.md).
 - [docs/COMMAND-STREAM.md](docs/COMMAND-STREAM.md) — command-stream wire spec (**the specification for writing another backend**)
 - [docs/TESTING.md](docs/TESTING.md) — test strategy/harnesses/conventions
 - [docs/ROADMAP.md](docs/ROADMAP.md) — what's next (web-library port gaps → image pipeline polish)
+- [docs/ANDROID.md](docs/ANDROID.md) — the Android implementation: structure, where it differs from iOS, integration, known limits
 - [Examples/HelloTriangle.tsx](Examples/HelloTriangle.tsx) — minimal ReactLynx example
 
 All docs except this file are written in Korean — they translate well with any LLM.
@@ -144,7 +149,7 @@ The measurement harness ships in the repo, so the numbers can be re-taken anytim
 
 ## Verification
 
-543 Swift + 175 JS tests run in under half a minute — no simulator, no device.
+543 Swift + 177 JS tests run in under half a minute — no simulator, no device.
 
 - Transpiler tests push the generated MSL through the **actual Metal compiler**.
 - Render tests draw into offscreen textures and **assert pixel values** (triangle, uniforms, indexed draw,
@@ -177,7 +182,7 @@ cd JS && npm test    # JS shim (zero dependencies)
 
 ## Demo app
 
-`Projects/WebGPUDemo` contains a Tuist demo host app and **25 Lynx bundles**. The app opens with a scene list,
+`iOS/Projects/WebGPUDemo` contains a Tuist demo host app and **25 Lynx bundles**. The app opens with a scene list,
 and each scene maps 1:1 to a feature the offscreen harness verifies automatically — spinning triangle, 3D cube
 (depth testing), 4096 particles (compute + instancing), texture & sampler, **dynamic texture (CPU plasma via
 `writeTexture` every frame)**, alpha blending, **stencil masking (standalone `stencil8` format)**,
@@ -192,7 +197,7 @@ wipe off a GPU-drawn shelf and watch return — all inside the spec, so Dawn run
 Everything runs at 60 fps with Lynx `<text>` HUDs composited over the canvas.
 
 ```zsh
-mise exec -- tuist generate --no-open
+mise exec -- tuist generate --path iOS --no-open
 # Run WebGPUDemo from Xcode, or:
 xcrun simctl launch <device> org.lynxwebgpu.demo                  # scene list
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # jump straight in
@@ -202,6 +207,9 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # jump straigh
 
 Xcode 26.2 / Swift 6.2 toolchain · iOS 17.0+ · macOS 14.0+ (for the dev loop)
 
+Android: API 30+ · Gradle 9.5 / AGP 9.3 / Kotlin 2.2 · `androidx.webgpu` 1.0.0-alpha06
+([docs/ANDROID.md](docs/ANDROID.md) §4)
+
 The manifest is `swift-tools-version: 6.0` and compilation runs in **Swift 5 language mode** — the GPU object
 graph is guarded by explicit locks rather than compiler isolation (see the comment at the top of
 `Package.swift` and `docs/ARCHITECTURE.md` §7). It links fine into apps that use Swift 6 language mode.
@@ -209,16 +217,16 @@ graph is guarded by explicit locks rather than compiler isolation (see the comme
 **This package does not pull in the Lynx SDK** — the app supplies it (zero external dependencies).
 The demo app links [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)
 directly (device + simulator slices included); that is the **demo's** choice, not a library requirement.
-Point it at a different repo or version by editing `Projects/WebGPUDemo/Project.swift`.
+Point it at a different repo or version by editing `iOS/Projects/WebGPUDemo/Project.swift`.
 
 ## Acknowledgements
 
 - [Dawn](https://dawn.googlesource.com/dawn) (Google's WebGPU implementation, BSD-3-Clause) — consulted as
-  the reference for reading the spec; `Projects/DawnCheck` links its prebuilt binary to **cross-check this
+  the reference for reading the spec; `iOS/Projects/DawnCheck` links its prebuilt binary to **cross-check this
   implementation against the same conformance suite**. The library products do not link Dawn.
 - [react-native-webgpu](https://github.com/wcandillon/react-native-webgpu) (MIT) — its layering informed
   ours (`docs/extra/RN-WEBGPU-LAYERING.md`). No code was ported.
 
 The open-source notices to ship with the demo/verification apps are collected in
-[Projects/NOTICES.md](Projects/NOTICES.md) (not applicable if you only use the library products —
+[iOS/Projects/NOTICES.md](iOS/Projects/NOTICES.md) (not applicable if you only use the library products —
 zero external dependencies).

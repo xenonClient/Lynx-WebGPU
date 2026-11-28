@@ -194,6 +194,32 @@ function nativeModule() {
   return modules.WebGPU;
 }
 
+/**
+ * The canvas format this runtime's surfaces take as they are — what the runtime reports as
+ * `adapterInfo().preferredCanvasFormat` (`docs/COMMAND-STREAM.md` §5-2).
+ *
+ * **It differs by platform, as it does in a browser**: `'bgra8unorm'` on Apple platforms, `'rgba8unorm'`
+ * on Android, where a surface does not offer BGRA at all. A canvas configured with the other one is
+ * rejected outright, so this must be asked of the runtime rather than assumed — it was once a constant
+ * here, and every scene came up blank on Android.
+ *
+ * It is not cached: the answer is the runtime's to change (a runtime that has not seen its first surface
+ * yet reports its best guess), and this is called at setup, never per frame. A runtime that cannot be
+ * asked, or says nothing, gets the value this shim always used.
+ *
+ * @returns {string}
+ */
+function preferredCanvasFormat() {
+  try {
+    const info = nativeModule().adapterInfo();
+    const reported = info && info.preferredCanvasFormat;
+    if (typeof reported === 'string' && reported) return reported;
+  } catch (_) {
+    // No native module yet, or an older one — fall through to the default.
+  }
+  return 'bgra8unorm';
+}
+
 // ---------------------------------------------------------------------------
 // The canvas size cache
 // ---------------------------------------------------------------------------
@@ -2320,7 +2346,12 @@ class GPUCanvasContext {
     this.canvasId = canvasId;
     /** @type {GPUDevice | null} */
     this._device = null;
-    this.format = 'bgra8unorm';
+    /**
+     * The configured format — empty until `configure()`. (It used to start out as `'bgra8unorm'`, which is
+     * not a format every platform's surface takes; the spec has no such attribute before configuration.)
+     * @type {string}
+     */
+    this.format = '';
     /**
      * The last configuration `getConfiguration()` will return — `null` until there is one (as in the spec).
      * @type {GPUCanvasConfiguration | null}
@@ -2343,7 +2374,9 @@ class GPUCanvasContext {
     // Spec: `configure()` calls "Expire the current texture" — it is taken again under the new configuration.
     this._expireCurrentTexture();
     this._device = configuration.device;
-    this.format = configuration.format || 'bgra8unorm';
+    // The spec requires `format`; leaving it out gets the runtime's preferred one, not a fixed spelling
+    // that only some platforms' surfaces accept.
+    this.format = configuration.format || preferredCanvasFormat();
     this._configuration = { ...configuration, format: this.format };
     this._device._recorder.push({
       op: 'configureCanvas',
@@ -2610,11 +2643,13 @@ export const gpu = {
   },
 
   /**
-   * The format that best fits a canvas surface. The same as `<webgpu-canvas>`'s default.
+   * `navigator.gpu.getPreferredCanvasFormat()` — the format this platform's canvas surfaces take as they
+   * are: `'bgra8unorm'` on iOS, `'rgba8unorm'` on Android. **Use what it returns** for `configure()` and for
+   * the pipelines that draw to the canvas; a format spelled out by hand works on one platform only.
    * @returns {string}
    */
   getPreferredCanvasFormat() {
-    return 'bgra8unorm';
+    return preferredCanvasFormat();
   },
 
   /**

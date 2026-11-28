@@ -39,6 +39,10 @@ const format  = gpu.getPreferredCanvasFormat()
 context.configure({ device, format })
 ```
 
+**캔버스 포맷을 직접 적지 않는다.** `getPreferredCanvasFormat()`이 준 값을 `configure()`와 캔버스에
+그리는 파이프라인의 `targets`에 그대로 쓴다. 이 값은 플랫폼마다 다르고(iOS `bgra8unorm`, Android
+`rgba8unorm`), 다른 쪽 포맷으로 configure하면 캔버스가 통째로 거부된다 — 브라우저와 같은 사정이다.
+
 이후는 브라우저 WebGPU와 같다. 전체 예제는 `Examples/HelloTriangle.tsx`.
 
 ## 3. 브라우저 WebGPU와 다른 점

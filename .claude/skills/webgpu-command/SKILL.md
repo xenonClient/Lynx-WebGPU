@@ -17,7 +17,7 @@ WebGPU API 하나를 늘리는 일은 **여섯 지점**을 순서대로 건드�
 - Metal 대응이 있는지. 없으면 `WGPUError.unsupported`로 명시적으로 거부하는 편이 낫다 —
   비슷한 것으로 조용히 바꾸면 원인을 못 찾는 버그가 된다.
 
-## 1. 디스크립터 (`Sources/LynxWebGPUCore/`)
+## 1. 디스크립터 (`iOS/Sources/LynxWebGPUCore/`)
 
 새 인자 묶음이 있으면 `WGPUDescriptors.swift`에 구조체를 더한다.
 
@@ -43,7 +43,7 @@ public struct WGPUFooDescriptor {
 필드 이름의 출처를 Core 한 곳에 둔다. 생성 op이면 제네릭 `WGPUCreateCommand<Descriptor>`가
 `id` 처리를 대신하므로 디스크립터만 있으면 된다.
 
-## 2. Metal 백엔드 (`Sources/LynxWebGPU/`)
+## 2. Metal 백엔드 (`iOS/Sources/LynxWebGPU/`)
 
 - 열거형 → Metal 변환은 `WGPUMetalMapping.swift`. **대응이 없으면 던진다.**
 - 새 GPU 객체 타입은 `WGPUResources.swift`(리소스) 또는 `WGPUPipeline.swift`(파이프라인/바인딩)에
@@ -62,7 +62,7 @@ case .fooBar: return "fooBar"                                         // opName
 
 여기까지 하면 **컴파일러가 나머지를 안내한다** — 케이스가 늘어난 순간 엔진의 default 없는
 switch가 깨져서, 분기 누락이 런타임 오류가 아니라 컴파일 오류가 된다.
-`Tests/LynxWebGPUCoreTests/WGPUCommandDecodeTests.swift`의 픽스처 표에도 한 줄 더한다
+`iOS/Tests/LynxWebGPUCoreTests/WGPUCommandDecodeTests.swift`의 픽스처 표에도 한 줄 더한다
 (픽스처 수 단언이 op 수에 걸려 있다 — 함께 올린다).
 
 **엔진**(`LynxWebGPUCore/WGPUBackendEngine.swift`)의 `dispatch`에 케이스 한 줄과 op 함수를
@@ -85,7 +85,7 @@ private func fooBar(_ command: WGPUFooBarCommand) throws {
 
 그리고 **`WGPUBackend`(프로토콜)에 동사를** 더한다 — 여기부터 다시 컴파일러가 안내한다:
 동사가 늘면 **모든 백엔드가 컴파일에서 깨진다.** `WGPUMetalBackend`(Metal 인코딩)와
-`Projects/DawnCheck/Sources/DawnBackend.swift`(Dawn 인코딩 — JS 유래 정수는 `dawnU32` 계열로
+`iOS/Projects/DawnCheck/Sources/DawnBackend.swift`(Dawn 인코딩 — JS 유래 정수는 `dawnU32` 계열로
 변환)를 함께 채운다.
 
 지켜야 할 것:
@@ -132,7 +132,7 @@ class GPURenderPassEncoder extends GPUPassEncoderBase {
   레코더마다 세면 디바이스가 둘일 때 번호가 겹친다).
 - `.d.ts`에 시그니처를 더한다.
 
-## 5. 테스트 (`Tests/LynxWebGPUTests/`)
+## 5. 테스트 (`iOS/Tests/LynxWebGPUTests/`)
 
 **두 가지를 함께** 쓴다:
 
@@ -178,10 +178,31 @@ cd JS && npm test && npm run typecheck && npm run types && cd ..   # shim을 고
 
 # 브리지(NativeModule 시그니처)를 건드렸다면 — 데모 앱 빌드가 유일한 컴파일 검증이다
 # (브리지는 SPM 타깃이 아니라 데모의 Tuist 타깃이 컴파일한다)
-mise exec -- tuist generate --no-open
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
+mise exec -- tuist generate --path iOS --no-open
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
   -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
+```
+
+## 8. Android (Kotlin) — 같은 op을 함께 더한다
+
+같은 번들이 Android에서도 돈다. **iOS만 고치면 그 op은 Android에서 "알 수 없는 명령"이 된다.**
+순서는 위와 같고 자리만 `Android/` 아래다 (`docs/ANDROID.md` §6).
+
+1. `Android/LynxWebGPUCore/…/core/WGPUCommands.kt`(+ 필요하면 `WGPUDescriptors.kt`) — 디코딩 클래스.
+   **키 철자와 기본값은 Swift에서 복사한다.** 정수는 전부 `Long`.
+2. `WGPUCommand.kt` — sealed 케이스 + `decode`의 분기 + `opName`. `WGPUCommandDecodeTests.kt`의 픽스처도 한 줄
+   (케이스 수 단언이 있다).
+3. `WGPUBackendEngine.kt` — `dispatch`의 `when`에 케이스(else가 없어서 빠뜨리면 컴파일이 깨진다).
+   **명세 검증은 넣지 않는다** — Android 엔진은 Dawn의 검증기를 전제한다. 넣는 것은 핸들 조회, 매핑
+   게이트(`unmappedBuffer`), 패스 상태, 음수·32비트 초과 방어뿐이다.
+4. 동사가 늘면 `WGPUBackend.kt`에 더하고 `LynxWebGPU/…/dawn/DawnBackend.kt`와 테스트의
+   `FakeBackend.kt`를 채운다. JS에서 온 `Long`은 `dawnU32` 계열로 좁힌다(조용한 `toInt()` 금지).
+5. 적합성 검사를 더했다면 `Android/LynxWebGPUConformance`에도 같은 이름·같은 명령으로 더한다.
+
+```zsh
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 호스트 JVM, 몇 초
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 에뮬레이터/기기 — 적합성 31검사 포함
 ```
 
 ## 흔한 실수

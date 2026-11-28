@@ -112,25 +112,25 @@ A를 고르는 이유는 하나다: **커맨드 스트림이 이미 직렬화된
 >
 > | # | 항목 | 상태 |
 > |---|---|---|
-> | 1 | `WebGPURuntime` 프로토콜 | **완료** — `Sources/LynxWebGPUCore/WebGPURuntime.swift`. 브리지가 `LynxWebGPUCore`만 의존한다 |
-> | 2 | 디코딩 완결 | **완료** — `Sources/LynxWebGPUCore/WGPUCommands.swift`. 해석기의 인라인 필드 읽기 81곳 → 0곳 |
+> | 1 | `WebGPURuntime` 프로토콜 | **완료** — `iOS/Sources/LynxWebGPUCore/WebGPURuntime.swift`. 브리지가 `LynxWebGPUCore`만 의존한다 |
+> | 2 | 디코딩 완결 | **완료** — `iOS/Sources/LynxWebGPUCore/WGPUCommands.swift`. 해석기의 인라인 필드 읽기 81곳 → 0곳 |
 > | 3 | 커맨드 스트림 문서 | **완료** — `docs/COMMAND-STREAM.md` (51개 op 전수 + §5-1 스레딩·수명 규약 + §5-2 adapterInfo 등급) |
-> | 4 | 적합성 스위트 분리 | **완료** — `Sources/LynxWebGPUConformance`(라이브러리 product). **29개 검사** — 프레임 수명(present:false 생존·만료)·readBuffer·resize·컴파일 진단·msl-optional·decodeImage 포함 |
+> | 4 | 적합성 스위트 분리 | **완료** — `iOS/Sources/LynxWebGPUConformance`(라이브러리 product). **29개 검사** — 프레임 수명(present:false 생존·만료)·readBuffer·resize·컴파일 진단·msl-optional·decodeImage 포함 |
 > | 5 | 프레임 정책 분리 | **완료** — `WGPUFrameCoordinator` · `WGPUFrameBoundary`(Core). GPU 없이 검증된다 |
-> | 5+ | 인터페이스 완결 | **완료 (2026-08-08)** — ① 디스패치 표 `WGPUCommand`(51케이스 열거형 — 백엔드는 default 없는 switch만 쓰고, op 추가 누락은 컴파일이 잡는다) ② 와이어 정책의 Core 이관 (`WGPUErrorScopeStack` · `WGPUBatchResult` · `WGPUDeferredErrorQueue`) ③ 비동기 펌프 훅 `processEvents()` ④ `RenderHarness` 런타임 매개변수화 ⑤ 외부 주입 픽스처 `Examples/ExternalRuntime` (Core+Conformance만 링크한 스텁이 29검사를 전부 판정) |
-> | 6 | 빌드·배포 경로 | **시제품 완료 (2026-08-08)** — 프리빌트는 [Dawn-xcFramework](https://github.com/xenonClient/Dawn-xcFramework)(별도 저장소, SPM binaryTarget)가 제공하고, 그 위의 `WebGPURuntime` 구현 시제품이 `Projects/DawnCheck`에 있다. 화면 표면(`WGPUSurfaceSourceMetalLayer`)까지 배선되어 **DawnDemo 앱이 데모 씬(triangle·cube)을 브리지·JS 무변경으로 그린다** (wgsl 씬은 §4 동작 발산 사례 — uniformity 위반으로 거부되고 오류 오버레이가 뜬다) — in-flight 페이싱은 `WGPUFrameCoordinator`의 `noteCommitted`/`noteCompleted` 그대로다. **24씬 전체 스위프 결과는 `docs/TESTING.md` §2-1** — 15씬 무오류(three.js 기본 씬 16/16 포함), 발산 4건(전부 씬의 명세 위반), **threelab은 시뮬레이터에서 화면 무출력**(Dawn이 family 3 미만에서 비교 샘플러를 꺼서 — Metal 런타임은 같은 시뮬레이터에서 전부 그린다). 남은 것: 실제 배포 저장소(Lynx-WebGPU-Dawn) 분리와 **실기기 확인**(threelab·gpudriven이 그 관문이다) |
+> | 5+ | 인터페이스 완결 | **완료 (2026-08-08)** — ① 디스패치 표 `WGPUCommand`(51케이스 열거형 — 백엔드는 default 없는 switch만 쓰고, op 추가 누락은 컴파일이 잡는다) ② 와이어 정책의 Core 이관 (`WGPUErrorScopeStack` · `WGPUBatchResult` · `WGPUDeferredErrorQueue`) ③ 비동기 펌프 훅 `processEvents()` ④ `RenderHarness` 런타임 매개변수화 ⑤ 외부 주입 픽스처 `iOS/Examples/ExternalRuntime` (Core+Conformance만 링크한 스텁이 29검사를 전부 판정) |
+> | 6 | 빌드·배포 경로 | **시제품 완료 (2026-08-08)** — 프리빌트는 [Dawn-xcFramework](https://github.com/xenonClient/Dawn-xcFramework)(별도 저장소, SPM binaryTarget)가 제공하고, 그 위의 `WebGPURuntime` 구현 시제품이 `iOS/Projects/DawnCheck`에 있다. 화면 표면(`WGPUSurfaceSourceMetalLayer`)까지 배선되어 **DawnDemo 앱이 데모 씬(triangle·cube)을 브리지·JS 무변경으로 그린다** (wgsl 씬은 §4 동작 발산 사례 — uniformity 위반으로 거부되고 오류 오버레이가 뜬다) — in-flight 페이싱은 `WGPUFrameCoordinator`의 `noteCommitted`/`noteCompleted` 그대로다. **24씬 전체 스위프 결과는 `docs/TESTING.md` §2-1** — 15씬 무오류(three.js 기본 씬 16/16 포함), 발산 4건(전부 씬의 명세 위반), **threelab은 시뮬레이터에서 화면 무출력**(Dawn이 family 3 미만에서 비교 샘플러를 꺼서 — Metal 런타임은 같은 시뮬레이터에서 전부 그린다). 남은 것: 실제 배포 저장소(Lynx-WebGPU-Dawn) 분리와 **실기기 확인**(threelab·gpudriven이 그 관문이다) |
 > | 7 | 경계 재설계 (엔진/백엔드) | **완료 (2026-08-09)** — 시제품에서 오케스트레이션 중복이 실제 결함(펌프 경쟁·present 순서·스코프 드레인·크래시성 변환)으로 이어진 뒤, 그 중복을 **`WGPUBackendEngine`(Core)으로 끌어올렸다**: 디스패치·명세 검증·오류 스코프·프레임 수명·매핑 게이트·직렬화 락이 전부 엔진 한 곳이고, 백엔드는 **`WGPUBackend` 동사 프로토콜**(해석 끝난 값 → GPU API 호출)만 구현한다. Metal 해석기(1,800줄)는 `WGPUMetalBackend`(인코딩만)로, `DawnWebGPURuntime`(1,878줄)은 `DawnBackend`(인코딩만)로 포팅됐다 — 둘 다 **같은 엔진** 위다. 판정: Metal 362테스트+29/29 무수정 통과, **Dawn 시뮬레이터 적합성 28/29 통과 · 1 건너뜀(간접 드로우 — 시뮬레이터 제약으로 미광고) · 0 실패** + 하드닝(적대 입력 17종) + DawnDemo triangle·three 화면 확인(three.js 프로브 16/16, 오류 0) |
 >
 > Dawn이 채워야 할 자리는 이제 **`WGPUBackend`의 동사들**(핸들 해석·검증이 끝난 값을 받는
 > 좁은 함수들)로 닫혀 있고, 지켜야 할 계약은 `docs/COMMAND-STREAM.md`, 증명 수단은
-> `WebGPUConformance.run(on:)`(31검사), 실물은 `Projects/DawnCheck`의 `DawnBackend`
+> `WebGPUConformance.run(on:)`(31검사), 실물은 `iOS/Projects/DawnCheck`의 `DawnBackend`
 > (`WGPUBackendEngine<DawnBackend>`로 조립 — 30/31, +1 시뮬레이터 건너뜀)다. 런타임 수준(`WebGPURuntime`) 대체가
-> 필요하면 `Examples/ExternalRuntime`의 `StubRuntime`이 그 경계의 출발점이다.
+> 필요하면 `iOS/Examples/ExternalRuntime`의 `StubRuntime`이 그 경계의 출발점이다.
 
 ### 1) `WebGPURuntime` 프로토콜 추출 · 소 · 위험 낮음
 
 브리지가 `LynxWebGPUContext` 구체 타입을 보던 것을 프로토콜로 바꿨다. **실제 시그니처**
-(정본은 `Sources/LynxWebGPUCore/WebGPURuntime.swift` — 제안 당시 모양에서 표면 API가
+(정본은 `iOS/Sources/LynxWebGPUCore/WebGPURuntime.swift` — 제안 당시 모양에서 표면 API가
 attach/detach/resize/오프스크린/픽셀 읽기 5멤버로 자라고, 적합성 스위트의 픽셀 통로가
 계약에 들어갔다):
 
@@ -183,7 +183,7 @@ op × 필드 × 의미를 명세로 적는다. 지금은 `.claude/skills/webgpu-
 
 ### 4) 적합성 테스트 분리 — 중 · 위험 낮음
 
-지금 `Tests/LynxWebGPUTests`가 두 종류를 섞고 있다:
+지금 `iOS/Tests/LynxWebGPUTests`가 두 종류를 섞고 있다:
 
 | 종류 | 파일 | Dawn 경로에서 |
 |---|---|---|

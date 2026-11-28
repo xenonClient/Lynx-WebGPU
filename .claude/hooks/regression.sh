@@ -1,15 +1,16 @@
 #!/bin/zsh
 #
-# 회귀 테스트 — 작업이 끝날 때 자동으로 돈다 (`.claude/settings.json`의 Stop 훅).
+# 회귀 테스트 — 작업을 마치기 전에 **직접** 돌린다. 예전에는 Stop 훅이었으나 뺐다:
+# 에이전트의 턴이 끝날 때마다(서브에이전트 포함) 돌아, 여럿이 동시에 일하면 `swift test`가 겹쳤다.
 #
-# 왜 훅인가: 이 저장소는 층이 넷이다 (Swift 엔진 · JS shim · 트랜스파일러 · 데모 번들).
+# 왜 필요한가: 이 저장소는 층이 넷이다 (Swift 엔진 · JS shim · 트랜스파일러 · 데모 번들).
 # 한 층만 고치고 넘어가면 다른 층이 조용히 어긋난다 — 실제로 `webgpu.js`만 고치고
 # `webgpu.d.ts`를 안 뽑아 공개 선언이 뒤처진 적이 여러 번 있었다.
 #
 # 여기서 도는 것 (빠른 순):
 #   1. JS 타입 검사 — JSDoc이 빠지면 여기서 걸린다
 #   2. JS 선언 드리프트 — `webgpu.d.ts`가 구현보다 뒤처졌는지
-#   3. 데모 사본 드리프트 — `DemoSrc/src/webgpu.js`가 원본과 다른지
+#   3. 데모 사본 드리프트 — `Demo/src/webgpu.js`가 원본과 다른지
 #   4. JS 단위 테스트
 #   5. Swift 테스트 (GPU 포함)
 #
@@ -56,9 +57,9 @@ fi
 
 # 3. 데모가 쓰는 shim 사본
 for file in webgpu.js webgpu.d.ts; do
-  if [[ -f "Projects/WebGPUDemo/DemoSrc/src/$file" ]] \
-     && ! cmp -s "JS/$file" "Projects/WebGPUDemo/DemoSrc/src/$file"; then
-    failures+=("데모 사본이 원본과 다르다: $file (cp JS/$file Projects/WebGPUDemo/DemoSrc/src/)")
+  if [[ -f "Demo/src/$file" ]] \
+     && ! cmp -s "JS/$file" "Demo/src/$file"; then
+    failures+=("데모 사본이 원본과 다르다: $file (cp JS/$file Demo/src/)")
   fi
 done
 

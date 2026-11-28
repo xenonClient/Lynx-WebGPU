@@ -9,7 +9,7 @@
   // the same name, making the check meaningless, and (2) fail declaration emit for overwriting its own input.
   //
   // `// @ts-check` is not put in webgpu.js — checking is turned on by checkJs here.
-  // Baked into the file, it would force checking on for whoever copies it (Projects/WebGPUDemo/DemoSrc/src)
+  // Baked into the file, it would force checking on for whoever copies it (Demo/src)
   // too, and there is no lynx-env.d.ts there, so the build breaks.
   "compilerOptions": {
     "target": "ES2021",
