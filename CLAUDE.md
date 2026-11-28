@@ -73,7 +73,7 @@ LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter Sample
 
 # Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
 cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 194개 — 호스트 JVM, 에뮬레이터 불필요
-cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 18개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 19개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
 adb logcat -d -s WebGPUConformance                              # 검사별 결과
 cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo triangle   # 씬 바로 진입

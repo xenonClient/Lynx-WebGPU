@@ -188,9 +188,9 @@ cd Android
 # 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (194개)
 ./gradlew :LynxWebGPUCore:test
 
-# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (18개)
+# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (19개)
 #   DawnConformanceTest   적합성 31검사 (iOS의 Metal · Dawn 런타임이 통과하는 것과 같은 검사)
-#   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 14개
+#   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 15개
 #   LynxWebGPUContextTest 런타임 수명 2개
 #   DawnSpikeTest         바인딩에 대한 전제(오류 콜백이 동기로 온다 등)를 재는 1개
 ./gradlew :LynxWebGPU:connectedDebugAndroidTest
