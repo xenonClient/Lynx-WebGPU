@@ -8,6 +8,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // those packages are simply not on this module's classpath.
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    // Published to Maven Central. Coordinates: gradle.properties (root = shared, module = artifact id).
+    alias(libs.plugins.maven.publish)
 }
 
 java {

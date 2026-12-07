@@ -9,6 +9,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // backend cannot be written here, because the backend is not on this module's classpath.
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    // Published to Maven Central. Coordinates: gradle.properties (root = shared, module = artifact id).
+    alias(libs.plugins.maven.publish)
 }
 
 java {
