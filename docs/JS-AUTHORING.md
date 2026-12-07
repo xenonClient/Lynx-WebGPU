@@ -53,7 +53,7 @@ context.configure({ device, format })
 | 프레임 루프 | `requestAnimationFrame` | `startFrameLoop(handler)` (§4) |
 | 버퍼 읽기 | `mapAsync` + `getMappedRange` | `await buffer.mapAsync()` 가 ArrayBuffer를 바로 돌려준다. **다 읽었으면 `unmap()`** — 매핑 중인 버퍼는 브라우저와 마찬가지로 큐 작업에서 거부된다 |
 | 오류 | `pushErrorScope` / `uncapturederror` | `device.onError()` + `submit()` 반환의 `errors` |
-| 캔버스 크기 | `canvas.width/height` | `context.getSize()` (제출 응답으로 캐시 갱신) 또는 `bindcanvasresize` |
+| 캔버스 크기 | `canvas.width/height` | `context.getSize()` — **매 프레임 읽는다** (캐시 읽기라 왕복이 없다, §6) |
 | 애셋 가져오기 | `fetch()` / `<img>` | `await loadAsset(name)` → `ArrayBuffer` (등록 이름·파일 경로·번들 상대 경로 — 해석은 호스트의 `assetProvider`가 정한다) |
 | 이미지 → 텍스처 | `createImageBitmap(blob)` + `copyExternalImageToTexture` | **같은 모양이다.** 소스는 이미지 바이트나 애셋 이름이고, 디코딩은 네이티브가 한다 (`docs/WEBGPU-API.md` §3) |
 | HDR 출력 | `toneMapping: { mode }` | 같음 — `configure`에 넘긴다 (`docs/WEBGPU-API.md` §2) |
@@ -112,9 +112,9 @@ ReactLynx라면 `useEffect`의 정리 함수에서 부를 것.
 `drawIndirect`/`drawIndexedIndirect`/`dispatchWorkgroupsIndirect`(핸들과 오프셋만 싣는다 —
 드로우 인자는 GPU 버퍼 안에 있으므로 CPU가 읽지 않는다),
 그리고 `context.getSize()`/`getCurrentTexture()` — 앞의 것들은 JS 배열에 push만 하고
-submit에서 한 번에 나가고, 크기는 **제출 응답으로 갱신되는 캐시**를 읽는다
-(동기 조회는 `configure` 시점 1회뿐이다). 리사이즈는 다음 제출 응답에 반영되므로
-한 프레임 늦을 수 있다 — 즉시성이 필요하면 `bindcanvasresize`를 쓴다.
+submit에서 한 번에 나가고, 크기는 **제출 응답으로 갱신되는 캐시**를 읽는다.
+동기 조회는 캐시가 비었을 때만 한다 — `configure` 직후 한 번, 그리고 캔버스가 바뀔 때마다 한 번이다
+(§6).
 
 ### 바이트열 올리기·내리기
 
@@ -157,8 +157,40 @@ submit에서 한 번에 나가고, 크기는 **제출 응답으로 갱신되는 
 />
 ```
 
-크기가 0인 동안(레이아웃 전) `getCurrentTexture()`는 오류를 낸다 — `getSize()`가 0을 주면
-그 프레임은 그냥 건너뛰는 것이 맞다.
+크기가 0인 동안(레이아웃 전, 또는 표면이 잠깐 없는 동안) `getCurrentTexture()`는 오류를 낸다 —
+`getSize()`가 0을 주면 그 프레임은 그냥 건너뛰는 것이 맞다.
+
+### 크기는 실행 중에 바뀐다 — `getSize()`를 매 프레임 읽는다
+
+웹에서는 페이지가 `canvas.width`를 직접 정하지만, 여기서는 **네이티브 레이아웃이 드로어블 크기를
+정한다.** 화면 회전, 폴더블의 접기·펴기, 분할 화면에서 페이지가 살아 있는 채로 크기가 바뀐다.
+
+그래서 캔버스 크기에 맞춰 만든 것(깊이·스텐실 텍스처, 중간 렌더 타깃, 투영 행렬)은 **프레임마다
+`context.getSize()`와 비교해서** 다르면 다시 만든다.
+
+```js
+startFrameLoop(() => {
+  const { width, height } = context.getSize()     // 캐시 읽기 — 브리지를 건너지 않는다
+  if (width === 0 || height === 0) return          // 지금은 그릴 표면이 없다
+  if (width !== depthWidth || height !== depthHeight) rebuildDepth(width, height)
+  // … 그린다
+})
+```
+
+크기를 부팅 때 한 번만 읽어 두면, 크기가 바뀐 뒤 깊이 텍스처와 캔버스 텍스처의 크기가 어긋난다.
+그러면 백엔드가 렌더 패스를 거부해서 **캔버스에 아무것도 그려지지 않는다** (오류 문구는 "attachment
+size … does not match"). 몇 프레임에 한 번만 읽어도 그 사이 프레임들이 같은 이유로 버려진다.
+
+네이티브는 캔버스가 바뀌면 shim에 알리고(`webgpu:canvaschange`), shim은 캐시를 비운다. 그래서
+바뀐 뒤 **첫 프레임**의 `getSize()`가 이미 새 크기다. 프레임 루프가 도는 동안에는 네이티브가
+리사이즈를 프레임과 프레임 사이에만 적용하므로, 한 프레임 안에서 크기가 달라지는 일도 없다.
+
+three.js처럼 `canvas.width`를 믿는 라이브러리는 이 일을 대신 해 줘야 한다 — 프레임마다
+`getSize()`를 보고 달라졌으면 `renderer.setSize(width, height, false)`와 카메라 종횡비 갱신을
+부른다 (`Demo/src/three/index.tsx`).
+
+`bindcanvasresize`는 CSS 크기(`width / pixelRatio`)가 필요할 때 쓴다. 드로어블 픽셀 크기는
+`getSize()`가 기준이다.
 
 ## 7. 유니폼 패킹
 

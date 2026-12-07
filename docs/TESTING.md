@@ -21,7 +21,7 @@ GPU 코드는 "돌려 보고 눈으로 확인"에 기대기 쉽다. 이 저장�
 ## 2. 실행
 
 ```zsh
-swift test                                      # 전체 (543개, 약 25초 — 셰이더 테스트가 Metal 컴파일러를 부른다)
+swift test                                      # 전체 (554개, 약 25초 — 셰이더 테스트가 Metal 컴파일러를 부른다)
 swift test --filter LynxWebGPUCoreTests         # 디스크립터/핸들
 swift test --filter LynxWebGPUShaderTests       # 트랜스파일러 (+ Metal 컴파일 검증)
 swift test --filter LynxWebGPUTests             # GPU 렌더 + 해석기
@@ -32,7 +32,7 @@ JS 클라이언트(shim) 테스트 — 의존성 없이 node 내장 러너로 �
 `NativeModules.WebGPU`를 목으로 바꿔 커맨드 페이로드·왕복 횟수를 단언한다:
 
 ```zsh
-cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 27개 · 케이스 177개
+cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 28개 · 케이스 184개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사
 ```
 
@@ -212,7 +212,7 @@ Android 런타임(`LynxWebGPUContext` — 엔진 + Dawn)도 **같은 31검사**�
 Swift 스위트를 Metal 런타임에 돌린 호출 기록을 Kotlin 스위트에 재생해 382개 호출이 일치하는 것을 확인했다.
 
 ```zsh
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 194개 (호스트 JVM)
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 205개 (호스트 JVM)
 cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 적합성 31검사 + 백엔드 스모크 (에뮬레이터/기기)
 adb logcat -d -s WebGPUConformance
 ```
@@ -343,7 +343,7 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 - 비동기 경로(`readBuffer`)는 `XCTestExpectation`으로 검증한다.
 - 테스트 더블은 손으로 만든다 (모킹 라이브러리 없음).
 
-## 6. 커버리지 대상 (Swift 543 + JS 177 — 테스트 **케이스** 수다)
+## 6. 커버리지 대상 (Swift 554 + JS 184 — 테스트 **케이스** 수다)
 
 | 영역 | 파일 | 주요 케이스 |
 |---|---|---|
@@ -355,10 +355,12 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 | 오류 스코프 스택 · 배치 응답 | `WGPUErrorScopeStackTests` | 빈 스택 pop은 unmatched, 필터 매칭/비매칭, 안쪽 우선, 잡은 첫 오류 하나만, placeholder는 깊이만, 네 오류 종류 → 세 필터, discardAll, pop 응답 모양, **깨끗한 배치의 필수 키 셋**, 잡힌 오류는 `errorScopes`로만, pop 순서 유지, `canvases`의 크기, 지연 오류 큐 drain과 스레드 안전 |
 | 프레임 회계 | `WGPUFrameCoordinatorTests` | in-flight 한도 도달 시 차단·완료로 해제, 커밋보다 많은 완료에도 음수 금지, 미추적 캔버스는 항상 ready, 포화 캔버스 하나가 전체를 막음, 잊힌 캔버스 해제, 한도 변경(0 이하는 1로), 동시 통지의 일관성, `present:false`는 프레임 중간 제출, 빈 present 배치가 틱을 닫음 |
 | 프레임 틱 게이트 | `WGPUFrameTickGateTests` | 두 번째 틱은 ack를 기다림, 매 틱 ack면 건너뜀 없음, 잃어버린 ack는 타임아웃으로 만료(루프를 죽이지 않음), 늦은 ack는 한 번만 염, reset, 대기 없는 ack는 무동작 |
+| 캔버스 리사이즈 시점 | `WGPUCanvasResizeGateTests` | 루프가 없으면 바로 적용, **루프가 도는 동안은 프레임 경계까지 보류**, 같은 크기는 변화가 아님, 경계 전 마지막 크기만 적용, 적용된 크기로 되돌아가면 보류 취소, 루프 정지 시 보류분 반환, 캔버스별 독립·순서 유지, 새 표면은 제 크기를 가져오고 보류를 취소, 잊힌 캔버스는 다음 크기를 그대로 받음 |
 | 픽셀 되읽기 해석 | `WGPUPixelReadbackTests` | half→float(서브노멀·Inf·NaN), **1.0 초과·음수 보존**, BGRA 순서, 없는 채널 기본값, 행 패딩, 팩된/정수 포맷 거부 |
 | 공유 텍스처 요청 | `SharedTextureRequestTests` | `{key, url, resizeWidth?, resizeHeight?, label?}` 파싱, 빈 키·url과 1 미만 리사이즈 거부(경로 포함), **리사이즈 규칙**(둘 다 그대로 · 하나는 비율로 올림(HTML과 같다) · 나누어떨어지면 그대로 · 0이 되지 않음 · 없으면 원본), 같은 픽셀 판정(키·라벨 무관), 브리지 진입점의 **콜백 1회**, 공유 텍스처가 없는 런타임은 `unsupported` |
 | JS↔Swift 상수 | `JSConstantParityTests` | `JS/webgpu.js`의 사용 플래그·스테이지·컬러마스크가 Swift OptionSet과 같은 값인지 |
 | in-flight 프레임 | `SurfaceInFlightTests` | 카운터 계약(3에서 포화·완료로 해제), 컨텍스트 집계, 해석기 커밋/완료 통지(표면당 1회), CAMetalLayer 헤드리스 왕복 |
+| 캔버스 변화 알림 | `JS/tests/canvas-change.test.mjs` | `webgpu:canvaschange` 뒤 첫 `getSize()`가 제출 없이 새 크기 · **바뀐 뒤 첫 프레임의 캔버스 크기와 텍스처 크기가 일치** · 현재 텍스처 만료 · 표면이 사라지면 0, 돌아오면 새 크기 · 다른 캔버스는 건드리지 않음 · 깨진 페이로드 무시 · 에미터가 없어도 응답으로 따라감 |
 | 프레임 경계 | `JS/tests/frame-boundary.test.mjs` | present는 **틱의 끝**에 한 번(명세 "updating the rendering") · 마무리 배치는 명령이 없어도 나감 · 작업 없는 틱은 브리지 미통과 · 루프 밖 submit은 그 자리에서 present · 콜백이 던져도 present는 나가고 오류는 안 삼킴 · **티커 참조 계수**(남의 stop에 안 끌려감) · `getCurrentTexture`는 만료 전까지 **같은 텍스처**(present·configure·리사이즈에서 만료, 설정 전엔 `InvalidStateError`) |
 | JS 클라이언트 | `JS/tests` (node:test) | **바이너리 경로(ArrayBuffer 타입·뷰 오프셋 반영·불필요한 복사 없음·양방향)**, 캔버스 크기 캐시(프레임당 왕복 1회·리사이즈 반영), GC 자동 해제(중복 방지·프레임 스코프 제외), objects 전달, **짝 없는 pop의 `OperationError` reject**, **알 수 없는 filter의 동기 `TypeError`**, **브리지 호출 실패 시 대기 스코프 정리**, **번들 `finish()` 재호출 거부·리소스 retain**, **`device.features`(요청한 것만·미지원 요구 거부)·영원히 pending인 `device.lost`**, **flush의 `present` 표시(submit=프레임 / popErrorScope·mapAsync=내부)**, **기록 시점 스냅샷(호출 뒤 copySize·origin·clearValue 재사용/리셋이 스트림에 안 샘)**, **비동기 파이프라인 생성(스코프 두 겹을 한 배치에·`GPUPipelineError` reason 매핑·실패 핸들 회수)**, **`uncapturederror`(GPUError 하위 클래스 매핑·`onError`와 병행·리스너 예외 격리·스코프에 잡힌 오류는 제외)**, **명세 읽기 전용 속성**(GPUTexture 7종·기본값·`textureBindingViewDimension` 유도, `GPUBuffer.mapState` 3상태), **`installAnimationFrame`(틱 경계·예약 비면 링크 해제·기존 rAF 미침범)**, **`copyBufferToBuffer` 오버로드 4형태·`clearBuffer` 인자 전달**, **캔버스 컨텍스트 동일성**(같은 id면 같은 객체 — 갈리면 설정 상태가 핸들마다 달라진다), **디버그 마커가 인코더 4종에 다 있는지**(클래스 계층이 갈려 한쪽만 넣기 쉽다), **`getCompilationInfo`(먼저 flush·실패해도 안 던짐)**, **`getMappedRange` 부분 매핑**(**버퍼 오프셋** 기준·쓴 내용 되돌리기·정렬/겹침/범위 거부·4의 배수 아닌 매핑 전체 읽기), **`mapAsync(GPUMapMode.WRITE)`**(`unmap()`이 `offset`+`data`를 싣는지·mode/usage 불일치와 정렬 위반은 네이티브 전에 reject) |
 | WGSL 트랜스파일 | `WGSLTranspilerTests` | 삼각형(정점속성+유니폼+헬퍼), 리소스 스레딩, 리플렉션, vec3 배치(**정수 vec3의 `packed_int3`/`packed_uint3` 포함**), 컴퓨트/스토리지, 텍스처/샘플러/스토리지텍스처, 제어흐름, workgroup 변수, 오류 보고, 바인딩 배정, **MSL 예약어 맹글링**, **부동소수 `%`**, **벡터 성분 추론**, **추상 정수 벡터(문맥으로 굳는 `vec3(1)`)**, **파이프라인 상수**, **확장 선언**, **`arrayLength()` 크기 표**, **외부 텍스처**, **함수 지역 `const` 배열 크기**, **전역 섀도잉**(가려진 전역은 주입 안 함 — 매개변수·지역·전이 전달, 주입과 겹친 지역 선언 리네임, 중첩 블록 복원), **도달 가능성**(안 부르는 함수 미방출·전이적 도달·진입점별로 다름) |

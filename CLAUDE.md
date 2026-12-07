@@ -22,7 +22,7 @@ Lynx 연동: `docs/LYNX-INTEGRATION.md` · 커맨드 스트림 명세: `docs/COM
 ```zsh
 # macOS 개발 루프 — Lynx 없이 엔진/트랜스파일러만 빌드·테스트 (가장 빠르다)
 swift build
-swift test                                   # 543개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
+swift test                                   # 554개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
 swift test --filter LynxWebGPUShaderTests    # WGSL → MSL 트랜스파일러만
 swift test --filter RenderPipelineTests      # GPU 오프스크린 렌더 검증
 swift test --filter ConformanceTests         # 적합성 스위트(31검사) — 런타임 무관 계약
@@ -41,7 +41,7 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnChe
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 177개
+cd JS && npm test            # node 내장 러너, 184개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -72,7 +72,7 @@ cd Demo && mise exec -- npm run sync
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
 
 # Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 194개 — 호스트 JVM, 에뮬레이터 불필요
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 205개 — 호스트 JVM, 에뮬레이터 불필요
 cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 19개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
 adb logcat -d -s WebGPUConformance                              # 검사별 결과
 cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -142,6 +142,7 @@ iOS/Sources/
 │                         디스패치·검증·오류 스코프·프레임 수명·매핑 게이트·직렬화 락) ·
 │                         WGPUEngineObjects(핸들 메타데이터 래퍼) · WGPUImageDecoder(ImageIO)
 │                         WGPUFrameCoordinator(present 시점·in-flight 회계 — 백엔드 무관)
+│                         WGPUFrameTickGate(JS 역압) · WGPUCanvasResizeGate(리사이즈를 프레임 경계까지 보류)
 │                         WGPUSharedTexture(공유 텍스처 요청·리사이즈 규칙·브리지 진입점)
 ├── LynxWebGPUShader/   — WGSLLexer → WGSLParser → WGSLReflection → MSLEmitter
 │                         WGSLLayout(vec3 배치 보정) · WGSLBindings(Metal 인덱스 배정)
@@ -292,6 +293,12 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 - **EDR(HDR 출력)은 시뮬레이터에서 확인할 수 없다.** 실기기 디스플레이 기능이라 스크린샷에도
   안 잡힌다. `hdr` 씬의 EDR 버튼은 실기기에서만 의미가 있다 (`docs/WEBGPU-API.md` §2).
   값이 실제로 1.0을 넘는지는 같은 씬의 **클리핑 표시**로 확인한다 — 그건 화면과 무관하다.
+- **`<webgpu-canvas>` 엘리먼트는 런타임을 직접 부르지 않고 호스트(`LynxWebGPUHost`)를 거친다.**
+  표면이나 크기가 바뀌면 호스트가 JS에 `webgpu:canvaschange`를 보내고, 프레임 루프가 도는 동안의
+  리사이즈는 다음 프레임 이벤트 직전까지 미룬다 (`WGPUCanvasResizeGate`). 엘리먼트에서
+  `host.runtime.resizeCanvas`를 바로 부르면 shim의 크기 캐시가 옛 값으로 남아, 바뀐 뒤 프레임이
+  크기가 어긋난 깊이 텍스처로 거부된다 (회전·폴더블 전환에서 실제로 겪었다). 같은 이유로
+  **씬은 `context.getSize()`를 매 프레임 읽는다** — 캐시 읽기라 비용이 없다 (`docs/JS-AUTHORING.md` §6).
 - **`<webgpu-canvas>`의 터치는 Lynx 표준 이벤트를 쓴다** (`bindtouchstart` 등). UIKit `touchesBegan`을
   가로채면 Lynx의 hitTest·pointer-events·버블링·제스처 아레나를 우회해 웹과 다르게 동작한다
   (`docs/LYNX-INTEGRATION.md` §6).

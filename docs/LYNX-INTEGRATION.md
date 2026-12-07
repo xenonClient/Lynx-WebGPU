@@ -168,6 +168,7 @@ JS  startFrameLoop(handler)          (JS/webgpu.js)
  └▶ NativeModules.WebGPU.startFrameLoop({fps})
      └▶ LynxWebGPUHost.startFrameLoop(preferredFramesPerSecond:)  →  CADisplayLink 시작
          └▶ 매 틱: runtime.processEvents() → isReadyForNextFrame 검사 → 틱 게이트 검사
+             → 보류해 둔 캔버스 리사이즈 적용 + `webgpu:canvaschange` 전역 이벤트
              → `webgpu:frame` 전역 이벤트 → (JS 콜백 끝) NativeModules.WebGPU.frameHandled() ack
 ```
 
@@ -261,6 +262,21 @@ final class HandleOnlyProvider: WGPUAssetProvider { … }
 | `bindcanvasresize` | `{ width, height, pixelRatio }` — 드로어블 픽셀 크기가 바뀔 때 |
 
 UI 메서드 `getInfo()` → `{ canvasId, width, height, pixelRatio }` (resize 이벤트를 놓쳤을 때의 폴백).
+
+### 캔버스 크기가 바뀔 때
+
+엘리먼트는 런타임을 직접 부르지 않고 **호스트(`LynxWebGPUHost`)를 거친다.** 런타임이 못 하는 일
+두 가지를 호스트가 하기 때문이다.
+
+- **JS에 알린다.** 표면이나 크기가 바뀌면 `webgpu:canvaschange` 전역 이벤트를 보낸다. shim은 크기
+  캐시를 비우고 다음 프레임에서 새 크기를 읽는다. 이 알림이 없으면 바뀐 뒤 첫 프레임이 옛 크기로
+  만들어져 백엔드가 그 프레임의 렌더 패스를 거부한다.
+- **적용 시점을 고른다.** 프레임 루프가 도는 동안의 리사이즈는 다음 프레임 이벤트를 보내기 직전에
+  적용한다 (`WGPUCanvasResizeGate`). JS가 프레임을 만드는 도중에 크기가 바뀌는 것을 막는다. 루프가
+  없으면 바로 적용한다.
+
+`bindcanvasresize`는 지금처럼 레이아웃이 바뀐 시점에 나간다. 드로어블 픽셀 크기의 기준은 JS의
+`context.getSize()`다 (`docs/JS-AUTHORING.md` §6).
 
 내부적으로 뷰의 백킹 레이어 자체가 `CAMetalLayer`다 (`layerClass` 교체) — 서브레이어가 없어 합성 단계가 하나 줄어든다.
 

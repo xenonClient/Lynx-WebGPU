@@ -94,6 +94,11 @@ Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의
 - **배치 응답의 `canvases`에는 싣지 않는다.** shim이 응답의 크기는 0이어도 캐시하기 때문이다.
   0을 실으면 크기가 0일 때 프레임을 건너뛰는 씬이 서피스가 온 뒤에도 영영 그리지 않는다.
 
+엘리먼트는 이 호출들을 런타임에 직접 하지 않고 **호스트(`LynxWebGPUHost`)를 거친다.** 호스트가
+서피스나 크기가 바뀔 때마다 JS에 알리고(`webgpu:canvaschange`), 프레임 루프가 도는 동안의 리사이즈를
+프레임 경계까지 미룬다 (`docs/LYNX-INTEGRATION.md` §5 "캔버스 크기가 바뀔 때"). 서피스가 사라질 때도
+알리므로, 씬은 옛 크기로 계속 그리다 오류를 내는 대신 0×0을 읽고 프레임을 건너뛴다.
+
 `releaseCanvasSurface`는 **메인 스레드를 잠깐 막는다.** Dawn은 스왑체인을 지연 삭제하는데, 삭제가
 끝나기 전에 같은 창에 새 표면을 만들면 Vulkan이 "창이 사용 중"이라고 거부하고 Dawn이 그것을 장치
 손실로 올린다. 그래서 해제가 빈 제출을 하나 넣고 끝날 때까지 기다린다. 에뮬레이터에서 5~7ms였고
@@ -180,12 +185,36 @@ runtime.close()                                 // 장치를 닫는다
 엘리먼트의 props · 이벤트 · UI 메서드는 iOS와 같다(`docs/LYNX-INTEGRATION.md` §5): `canvas-id`,
 `pixel-ratio`, `passthrough-touches`, `bindcanvasresize`, `getInfo()`.
 
+### 3-3. 구성 변경 — 회전과 폴더블
+
+Activity가 구성 변경을 직접 처리하면(`android:configChanges`) 페이지가 살아 있는 채로 캔버스 크기만
+바뀐다. 씬은 처음부터 다시 시작하지 않고 이어서 그린다. 데모의 `DemoActivity`는 이렇게 선언한다.
+
+```xml
+android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden"
+```
+
+폴더블을 접거나 펴면 `smallestScreenSize`가 바뀐다. 이것이 빠져 있으면 회전은 이어지는데 접을 때만
+Activity가 재생성되어 씬이 처음부터 다시 뜬다. 두 화면의 밀도가 다른 기기에서는 `density`도 바뀐다.
+
+선언하지 않아도 동작은 한다. Activity가 재생성될 때 `onDestroy`에서 런타임을 닫고 새 Activity가
+새 런타임을 만든다. 어느 쪽이든 번들은 `context.getSize()`를 매 프레임 읽어야 한다
+(`docs/JS-AUTHORING.md` §6).
+
+화면이 바뀔 때 무슨 일이 있었는지는 Logcat의 `LynxWebGPU/Canvas` 태그에 남는다 — 등록, 서피스
+연결·해제, 리사이즈(보류와 적용)가 크기와 함께 한 줄씩 찍힌다. Activity가 재생성됐다면
+`LynxWebGPU/Device`의 "WebGPU context started"가 다시 나온다.
+
+```zsh
+adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
+```
+
 ## 4. 빌드와 테스트
 
 ```zsh
 cd Android
 
-# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (194개)
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (205개)
 ./gradlew :LynxWebGPUCore:test
 
 # 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (19개)
@@ -219,12 +248,16 @@ adb exec-out screencap -p > shot.png
 
 | 검증 | 결과 |
 |---|---|
-| Core 단위 테스트 | 194개 통과 |
+| Core 단위 테스트 | 205개 통과 |
 | 적합성 스위트 | 31/31 통과 |
 | 데모 씬 25개 | 21개 정상 · `msl`은 계약대로 거부 · 3개는 §5-2 |
+| 회전 · 폴더블 전환 | 폴더블 에뮬레이터(Pixel Fold 구성, 디스플레이 둘)에서 `cube` · `stencil` · `query` 씬으로 접기·펴기·회전·화면이 꺼진 채 전환을 반복 — 검증 오류 없이 이어서 그린다 |
 
-**실기기에서는 아직 한 번도 돌리지 않았다.** 실제 GPU 드라이버, 60fps 성능, 화면 회전, 백그라운드
-왕복, 투명 캔버스의 합성은 확인하지 못했다.
+**실기기에서는 아직 한 번도 돌리지 않았다.** 실제 GPU 드라이버, 60fps 성능, 투명 캔버스의 합성은
+확인하지 못했다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다. 실기기 폴더블에서 "화면을 전환하면
+캔버스가 비어 보인다"는 보고가 있었는데, 에뮬레이터에서는 같은 증상이 재현되지 않았다. 그때 찾아
+고친 것은 크기 변화를 씬이 늦게 따라가던 문제(§3-3)이고, 보고된 증상의 원인이 그것인지는 실기기
+로그로 확인해야 한다.
 
 ## 5. 알려진 한계
 
