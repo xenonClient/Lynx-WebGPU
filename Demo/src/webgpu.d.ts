@@ -1282,8 +1282,12 @@ declare class GPUCanvasContext {
      * The canvas's current pixel size.
      *
      * It reads a cache refreshed by the submission (`submit`) response, so calling it inside a frame costs no
-     * round trip. Right after a resize with no submission yet, it may be one frame stale — if you need
-     * immediacy, use `<webgpu-canvas>`'s `bindcanvasresize` event.
+     * round trip — **call it every frame** rather than keeping the answer. A resize empties the cache (native
+     * reports it with `webgpu:canvaschange`), so the first call after one asks native and is already right.
+     * While the canvas has no surface under it (before layout, or with the app off screen) the size is 0×0.
+     *
+     * On a host that does not send that event the cache is corrected by the next submission response only,
+     * so the answer can be one frame stale there.
      *
      * @returns {{width: number, height: number}}
      */
