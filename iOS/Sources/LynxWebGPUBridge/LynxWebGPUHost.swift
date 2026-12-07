@@ -29,6 +29,14 @@ public final class LynxWebGPUHost: NSObject {
     /// (`frameHandled`). The GPU gate below cannot see the JS thread falling behind; without this
     /// one, frame events pile up in the JS queue and touch handlers wait behind them for seconds.
     private let tickGate = WGPUFrameTickGate()
+    /// When a canvas resize is applied — at once, or at the next frame boundary while a frame loop is
+    /// running, so a frame JS is in the middle of building never has the canvas resized under it
+    /// (see `WGPUCanvasResizeGate`).
+    private let resizeGate = WGPUCanvasResizeGate()
+
+    /// The global event that tells the shim what it cached about a canvas (its size, its current
+    /// texture) is stale. Payload: `{canvas}`.
+    private static let canvasChangeEvent = "webgpu:canvaschange"
 
     /// Where the name from JS's `loadAsset(name)` is resolved into bytes. Swap it and the app decides
     /// the resolution rules and the access scope (see `WGPUAssetProvider`).
@@ -65,6 +73,10 @@ public final class LynxWebGPUHost: NSObject {
             // is acknowledged (rAF semantics) — at most one frame event waits in the JS queue,
             // and input events interleave between frames instead of queuing behind stale ticks.
             guard self.tickGate.shouldSend(at: timestamp) else { return false }
+            // The frame boundary: JS has acknowledged the previous frame and has not started this
+            // one. The resizes layout reported since go in here, and JS hears of them **before** the
+            // frame event, so this frame is built for the size the surface now has.
+            self.applyResizes(self.resizeGate.takeDeferred())
             self.lynxView?.sendGlobalEvent("webgpu:frame", withParams: [[
                 "timestamp": timestamp * 1000,
                 "delta": deltaSeconds * 1000,
@@ -77,6 +89,7 @@ public final class LynxWebGPUHost: NSObject {
     public func detach() {
         stopFrameLoop()
         runtime.reset()
+        resizeGate.reset()
         lynxView = nil
     }
 
@@ -101,6 +114,8 @@ public final class LynxWebGPUHost: NSObject {
         tickGate.reset()
         // Also resets the delta's origin (the last tick sent to JS) — the new link's first delta is 0.
         ticker.start(preferredFramesPerSecond: preferredFramesPerSecond)
+        // On the main thread, like the ticker's own start — in order with the layout callbacks there.
+        onMain { [weak self] in self?.resizeGate.frameLoopStarted() }
     }
 
     /// Stops the frame loop. `detach()` already calls it, so leaving a page needs no separate call.
@@ -108,6 +123,11 @@ public final class LynxWebGPUHost: NSObject {
     public func stopFrameLoop() {
         ticker.stop()
         tickGate.reset()
+        // No frame boundary is coming any more — a resize held for one is applied now.
+        onMain { [weak self] in
+            guard let self else { return }
+            self.applyResizes(self.resizeGate.frameLoopStopped())
+        }
     }
 
     /// The shim's ack at the end of one frame callback (`NativeModules.WebGPU.frameHandled`) —
@@ -120,16 +140,56 @@ public final class LynxWebGPUHost: NSObject {
 
     /// `<webgpu-canvas>` hands over **only the layer** — the runtime picks the surface type.
     /// That is what leaves the element code unchanged when the backend is swapped.
+    ///
+    /// The canvas calls come through the host rather than going straight to the runtime for two
+    /// things the runtime cannot do: tell JS (it has no channel to JS outside a batch response), and
+    /// choose the moment a resize is applied (only the frame ticker knows where a frame boundary is).
     func attachCanvas(identifier: String, layer: CAMetalLayer) {
+        // A new surface — whatever size the old one had says nothing about this one.
+        resizeGate.forget(identifier: identifier)
         runtime.attachCanvas(identifier: identifier, layer: layer)
+        notifyCanvasChanged(identifier: identifier)
     }
 
+    /// Layout changed the drawable size. Called on the main thread; a size the canvas already has is
+    /// dropped here, so calling it on every layout pass costs nothing.
     func resizeCanvas(identifier: String, drawableSize: CGSize) {
-        runtime.resizeCanvas(identifier: identifier, drawableSize: drawableSize)
+        switch resizeGate.resize(identifier: identifier, drawableSize: drawableSize) {
+        case .applyNow:
+            applyResizes([.init(identifier: identifier, drawableSize: drawableSize)])
+        case .deferred, .unchanged:
+            break
+        }
     }
 
+    /// Can come from any thread (the element's deinit) — it tells JS nothing, the element is gone.
     func detachCanvas(identifier: String) {
+        resizeGate.forget(identifier: identifier)
         runtime.detachCanvas(identifier: identifier)
+    }
+
+    private func applyResizes(_ resizes: [WGPUCanvasResizeGate.Resize]) {
+        for resize in resizes {
+            runtime.resizeCanvas(identifier: resize.identifier, drawableSize: resize.drawableSize)
+            let width = Int(resize.drawableSize.width), height = Int(resize.drawableSize.height)
+            WGPULog.canvas.info(
+                "<webgpu-canvas> resized — \(resize.identifier, privacy: .public) \(width)x\(height)"
+            )
+            notifyCanvasChanged(identifier: resize.identifier)
+        }
+    }
+
+    /// Sends `webgpu:canvaschange` — the shim drops its cached size and asks again on its next use.
+    ///
+    /// Always sent **after** the runtime has the change, so the answer the shim reads back is the
+    /// new one; and global events reach JS in the order they were sent, so one sent ahead of a frame
+    /// event is handled ahead of that frame.
+    private func notifyCanvasChanged(identifier: String) {
+        lynxView?.sendGlobalEvent(Self.canvasChangeEvent, withParams: [["canvas": identifier]])
+    }
+
+    private func onMain(_ block: @escaping () -> Void) {
+        if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
     }
 }
 
