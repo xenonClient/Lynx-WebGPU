@@ -16,7 +16,6 @@ import com.lynx.tasm.behavior.ui.LynxUI
 import com.lynx.tasm.event.LynxDetailEvent
 import kotlin.math.roundToInt
 import org.lynxwebgpu.android.LynxWebGPUHost
-import org.lynxwebgpu.core.WGPULog
 
 /**
  * The view behind `<webgpu-canvas>` — a `TextureView`, whose `Surface` is the swapchain.
@@ -131,6 +130,9 @@ class WebGPUCanvasView(context: Context) : TextureView(context), TextureView.Sur
  * the runtime hears about each separately: the canvas exists (`attachCanvas`), a surface is under it
  * (`setCanvasSurface`), that surface is going away (`releaseCanvasSurface`), the element is gone
  * (`detachCanvas`).
+ *
+ * **Every one of those goes through the host**, not straight to the runtime: the host also tells JS
+ * that the canvas changed and picks the moment a resize is applied (`LynxWebGPUHost`, "Canvases").
  */
 class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     LynxUI<WebGPUCanvasView>(context) {
@@ -157,13 +159,13 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
         view.onSurfaceAvailable = { _, _, _ -> syncAttachment() }
         view.onDrawableSizeChange = { width, height ->
             canvasIdentifier?.let { identifier ->
-                if (surfaceAttached) host.runtime.resizeCanvas(identifier, width.toLong(), height.toLong())
+                if (surfaceAttached) host.resizeCanvas(identifier, width.toLong(), height.toLong())
             }
             emitResize(width, height)
         }
         view.onSurfaceDestroyed = {
             registeredCanvasIdentifier?.let { identifier ->
-                if (surfaceAttached) host.runtime.releaseCanvasSurface(identifier)
+                if (surfaceAttached) host.releaseCanvasSurface(identifier)
             }
             surfaceAttached = false
         }
@@ -178,14 +180,13 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     private fun syncAttachment() {
         val identifier = canvasIdentifier ?: return
         if (registeredCanvasIdentifier != identifier) {
-            host.runtime.attachCanvas(identifier)
+            host.attachCanvas(identifier)
             registeredCanvasIdentifier = identifier
-            WGPULog.canvas.info("<webgpu-canvas> registered — $identifier")
         }
         val view = mView ?: return
         val surface = view.surface ?: return
         if (surfaceAttached) return
-        host.runtime.setCanvasSurface(
+        host.setCanvasSurface(
             identifier, surface, view.drawableWidth.toLong(), view.drawableHeight.toLong()
         )
         surfaceAttached = true
@@ -198,7 +199,7 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     fun setCanvasId(value: String?) {
         val next = value?.takeIf { it.isNotEmpty() }
         if (next == canvasIdentifier) return
-        registeredCanvasIdentifier?.let { host.runtime.detachCanvas(it) }
+        registeredCanvasIdentifier?.let { host.detachCanvas(it) }
         registeredCanvasIdentifier = null
         surfaceAttached = false
         canvasIdentifier = next
@@ -228,7 +229,7 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     }
 
     override fun destroy() {
-        registeredCanvasIdentifier?.let { host.runtime.detachCanvas(it) }
+        registeredCanvasIdentifier?.let { host.detachCanvas(it) }
         registeredCanvasIdentifier = null
         surfaceAttached = false
         super.destroy()

@@ -1,6 +1,8 @@
 package org.lynxwebgpu.android
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.lynx.react.bridge.JavaOnlyArray
 import com.lynx.react.bridge.JavaOnlyMap
 import com.lynx.tasm.LynxView
@@ -13,7 +15,9 @@ import org.lynxwebgpu.android.bridge.WebGPUCanvasUI
 import org.lynxwebgpu.android.bridge.WebGPUFrameTicker
 import org.lynxwebgpu.android.bridge.WebGPUNativeModule
 import org.lynxwebgpu.core.WGPUAssetProvider
+import org.lynxwebgpu.core.WGPUCanvasResizeGate
 import org.lynxwebgpu.core.WGPUFrameTickGate
+import org.lynxwebgpu.core.WGPULog
 import org.lynxwebgpu.core.WebGPURuntime
 
 /**
@@ -40,6 +44,14 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
      * frame events pile up in the JS queue and touch handlers wait behind them for seconds.
      */
     private val tickGate = WGPUFrameTickGate()
+
+    /**
+     * When a canvas resize is applied — at once, or at the next frame boundary while a frame loop is
+     * running, so a frame JS is in the middle of building never has the canvas resized under it
+     * (see `WGPUCanvasResizeGate`).
+     */
+    private val resizeGate = WGPUCanvasResizeGate()
+    private val main = Handler(Looper.getMainLooper())
 
     /**
      * Where the name from JS's `loadAsset(name)` is resolved into bytes. Swap it and the app decides
@@ -77,6 +89,10 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
             // acknowledged (rAF semantics) — at most one frame event waits in the JS queue, and input
             // events interleave between frames instead of queuing behind stale ticks.
             if (!tickGate.shouldSend(at = timestamp)) return@frame false
+            // The frame boundary: JS has acknowledged the previous frame and has not started this
+            // one. The resizes layout reported since go in here, and JS hears of them **before** the
+            // frame event, so this frame is built for the size the surface now has.
+            applyResizes(resizeGate.takeDeferred())
             val params = JavaOnlyMap()
             params.putDouble("timestamp", timestamp * 1000)
             params.putDouble("delta", deltaSeconds * 1000)
@@ -89,7 +105,80 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
     fun detach() {
         stopFrameLoop()
         runtime.reset()
+        resizeGate.reset()
         lynxView = null
+    }
+
+    // --- Canvases ----------------------------------------------------------------------------
+    //
+    // `<webgpu-canvas>` reaches the runtime through here rather than directly, for two things the
+    // runtime cannot do: tell JS (the runtime has no channel to it outside a batch response), and
+    // choose the moment a resize is applied (only the frame ticker knows where a frame boundary is).
+    // All of it runs on the main thread — these are view callbacks.
+
+    /** The element exists. */
+    internal fun attachCanvas(identifier: String) {
+        runtime.attachCanvas(identifier)
+        WGPULog.canvas.info("<webgpu-canvas> registered — $identifier")
+    }
+
+    /** A platform surface is under the canvas — the first one, or the next after the app came back. */
+    internal fun setCanvasSurface(identifier: String, surface: Any, width: Long, height: Long) {
+        resizeGate.surfaceAttached(identifier, width, height)
+        runtime.setCanvasSurface(identifier, surface, width, height)
+        WGPULog.canvas.info("<webgpu-canvas> surface attached — $identifier ${width}x$height")
+        notifyCanvasChanged(identifier)
+    }
+
+    /** The platform is taking the surface back. The runtime has let go of it when this returns. */
+    internal fun releaseCanvasSurface(identifier: String) {
+        resizeGate.forget(identifier)
+        runtime.releaseCanvasSurface(identifier)
+        WGPULog.canvas.info("<webgpu-canvas> surface released — $identifier")
+        // JS's cached size is of a surface that is gone: without this it keeps drawing into a canvas
+        // that has nothing under it. Told, it reads 0×0 and skips its frames, as before layout.
+        notifyCanvasChanged(identifier)
+    }
+
+    /** Layout changed the drawable size of a canvas that has a surface. */
+    internal fun resizeCanvas(identifier: String, width: Long, height: Long) {
+        when (resizeGate.resize(identifier, width, height)) {
+            WGPUCanvasResizeGate.Decision.ApplyNow ->
+                applyResizes(listOf(WGPUCanvasResizeGate.Resize(identifier, width, height)))
+            WGPUCanvasResizeGate.Decision.Deferred ->
+                WGPULog.canvas.info("<webgpu-canvas> resize held for the next frame — $identifier ${width}x$height")
+            WGPUCanvasResizeGate.Decision.Unchanged -> Unit
+        }
+    }
+
+    /** The element is gone (or took another `canvas-id`). */
+    internal fun detachCanvas(identifier: String) {
+        resizeGate.forget(identifier)
+        runtime.detachCanvas(identifier)
+        WGPULog.canvas.info("<webgpu-canvas> detached — $identifier")
+    }
+
+    private fun applyResizes(resizes: List<WGPUCanvasResizeGate.Resize>) {
+        for (resize in resizes) {
+            runtime.resizeCanvas(resize.identifier, resize.width, resize.height)
+            WGPULog.canvas.info("<webgpu-canvas> resized — ${resize.identifier} ${resize.width}x${resize.height}")
+            notifyCanvasChanged(resize.identifier)
+        }
+    }
+
+    /**
+     * Tells the shim that what it cached about a canvas (its size, its current texture) is stale —
+     * the `webgpu:canvaschange` global event. The shim asks for the size again on its next use.
+     *
+     * Always sent **after** the runtime has the change, so the answer the shim reads back is the new
+     * one; and global events reach JS in the order they were sent, so one sent ahead of a frame event
+     * is handled ahead of that frame.
+     */
+    private fun notifyCanvasChanged(identifier: String) {
+        val view = lynxView?.get() ?: return
+        val params = JavaOnlyMap()
+        params.putString("canvas", identifier)
+        view.sendGlobalEvent(CANVAS_CHANGE_EVENT, JavaOnlyArray.of(params))
     }
 
     // --- Frame loop --------------------------------------------------------------------------
@@ -110,12 +199,16 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
         tickGate.reset()
         // Also resets the delta's origin (the last tick sent to JS) — the new loop's first delta is 0.
         ticker.start(preferredFramesPerSecond)
+        // On the main thread, like the ticker's own start — in order with the layout callbacks there.
+        onMain { resizeGate.frameLoopStarted() }
     }
 
     /** Stops the frame loop. [detach] already calls it, so leaving a page needs no separate call. */
     fun stopFrameLoop() {
         ticker.stop()
         tickGate.reset()
+        // No frame boundary is coming any more — a resize held for one is applied now.
+        onMain { applyResizes(resizeGate.frameLoopStopped()) }
     }
 
     /**
@@ -124,6 +217,14 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
      */
     fun frameTickHandled() {
         tickGate.acknowledge()
+    }
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
+    private companion object {
+        const val CANVAS_CHANGE_EVENT = "webgpu:canvaschange"
     }
 }
 
