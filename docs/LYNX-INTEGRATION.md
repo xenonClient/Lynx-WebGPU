@@ -1,6 +1,7 @@
 # Lynx 연동 가이드
 
-호스트 앱에 이 라이브러리를 붙이는 절차.
+호스트 앱에 이 라이브러리를 붙이는 절차. **이 문서는 iOS 기준이다** — Android는 `docs/ANDROID.md` §3에
+있다 (엘리먼트의 props·이벤트와 JS 쪽은 두 플랫폼이 같다).
 
 ## 1. 이 패키지는 Lynx를 가져오지 않는다
 
@@ -21,7 +22,7 @@ SPM으로 받든, CocoaPods로 이미 쓰고 있든, 사내 배포본을 물리�
 얹은 런타임)로 갈아끼워도 **브리지도 JS 번들도 손대지 않는다.**
 
 Lynx 연동 레이어(`LynxWebGPUHost` · `WebGPUNativeModule` · `WebGPUCanvasUI` · `WebGPUFrameTicker`)는
-`Sources/LynxWebGPUBridge/`에 **소스로** 들어 있고, 네 파일 전부가 `#if canImport(Lynx)` 안에 있다.
+`iOS/Sources/LynxWebGPUBridge/`에 **소스로** 들어 있고, 네 파일 전부가 `#if canImport(Lynx)` 안에 있다.
 **Lynx가 보이는 타깃에서 컴파일하면 켜지고, 아니면 조용히 비어 있다.**
 
 > **왜 SPM 타깃이 아닌가.** SPM 타깃의 `canImport(Lynx)`는 **매니페스트가 선언한 의존성만**
@@ -37,7 +38,7 @@ Lynx 연동 레이어(`LynxWebGPUHost` · `WebGPUNativeModule` · `WebGPUCanvasU
 ### 2-1. 별도 브리지 타깃 (Tuist / Xcode 프로젝트)
 
 앱 쪽에 브리지 타깃을 하나 만들고 거기서 소스를 컴파일한다. **데모 앱이 이 모양 그대로다**
-(`Projects/WebGPUDemo/Project.swift` — 복사해 쓰면 된다):
+(`iOS/Projects/WebGPUDemo/Project.swift` — 복사해 쓰면 된다):
 
 ```swift
 packages: [
@@ -50,7 +51,7 @@ targets: [
     .target(
         name: "LynxWebGPUBridge",
         product: .staticFramework,
-        sources: ["<체크아웃 경로>/Sources/LynxWebGPUBridge/**"],
+        sources: ["<체크아웃 경로>/iOS/Sources/LynxWebGPUBridge/**"],
         dependencies: [
             // 브리지는 계약만 본다 — GPU 백엔드를 모른다.
             .package(product: "LynxWebGPUCore"),
@@ -64,6 +65,10 @@ targets: [
 ]
 ```
 
+> **브리지 소스 경로는 0.7.1 다음 버전부터 `iOS/Sources/LynxWebGPUBridge/`다.** 0.7.1까지는
+> 저장소 루트의 `Sources/LynxWebGPUBridge/`에 있었다 — 체크아웃 경로로 소스를 무는 앱은 버전을
+> 올릴 때 이 경로를 함께 고쳐야 한다 (SPM product 이름과 패키지 URL은 그대로다).
+
 Xcode 프로젝트라면 같은 일을 GUI로 한다 — 프레임워크 타깃을 만들고, 브리지 네 파일을
 Compile Sources에 넣고, `LynxWebGPU`와 Lynx를 그 타깃의 의존성에 넣는다.
 
@@ -75,7 +80,7 @@ Compile Sources에 넣고, `LynxWebGPU`와 Lynx를 그 타깃의 의존성에 �
 **Lynx를 CocoaPods로 쓰는 앱도 이 경로다** — 앱 타깃에서 Lynx가 보이므로 가드가 켜진다.
 
 ```
-Sources/LynxWebGPUBridge/
+iOS/Sources/LynxWebGPUBridge/
 ├── LynxWebGPUHost.swift        — 런타임(WebGPURuntime) 보유 + 프레임 티커·캔버스 연결
 ├── WebGPUNativeModule.swift    — NativeModules.WebGPU
 ├── WebGPUCanvasUI.swift        — <webgpu-canvas> 엘리먼트
@@ -163,6 +168,7 @@ JS  startFrameLoop(handler)          (JS/webgpu.js)
  └▶ NativeModules.WebGPU.startFrameLoop({fps})
      └▶ LynxWebGPUHost.startFrameLoop(preferredFramesPerSecond:)  →  CADisplayLink 시작
          └▶ 매 틱: runtime.processEvents() → isReadyForNextFrame 검사 → 틱 게이트 검사
+             → 보류해 둔 캔버스 리사이즈 적용 + `webgpu:canvaschange` 전역 이벤트
              → `webgpu:frame` 전역 이벤트 → (JS 콜백 끝) NativeModules.WebGPU.frameHandled() ack
 ```
 
@@ -211,7 +217,7 @@ device.queue.writeTexture({ texture }, new Uint8Array(buffer, offset, length), �
 2. **절대 경로 · `file://` URL** — 피커·다운로드가 준 파일 URL 문자열을 JS에 넘기고
    (initData·이벤트 등으로) 그대로 `loadAsset`에 쓴다.
 3. **번들 상대 경로** (`'hdr-sample.bin'`, `'LUTs/neutral.cube'`) — 앱 타깃의 리소스.
-   Tuist라면 `resources: ["Resources/**"]`, 추가 후 `tuist generate` 재실행.
+   Tuist라면 `resources: ["Resources/**"]`, 추가 후 `tuist generate` 재실행 (이 저장소의 데모라면 `tuist generate --path iOS`).
    `..`이나 숨김 이름은 거부한다.
 
 **접근 범위는 기본이 전체 허용이다.** 번들(JS)을 신뢰할 수 없는 앱 — 서버에서 내려받는
@@ -256,6 +262,21 @@ final class HandleOnlyProvider: WGPUAssetProvider { … }
 | `bindcanvasresize` | `{ width, height, pixelRatio }` — 드로어블 픽셀 크기가 바뀔 때 |
 
 UI 메서드 `getInfo()` → `{ canvasId, width, height, pixelRatio }` (resize 이벤트를 놓쳤을 때의 폴백).
+
+### 캔버스 크기가 바뀔 때
+
+엘리먼트는 런타임을 직접 부르지 않고 **호스트(`LynxWebGPUHost`)를 거친다.** 런타임이 못 하는 일
+두 가지를 호스트가 하기 때문이다.
+
+- **JS에 알린다.** 표면이나 크기가 바뀌면 `webgpu:canvaschange` 전역 이벤트를 보낸다. shim은 크기
+  캐시를 비우고 다음 프레임에서 새 크기를 읽는다. 이 알림이 없으면 바뀐 뒤 첫 프레임이 옛 크기로
+  만들어져 백엔드가 그 프레임의 렌더 패스를 거부한다.
+- **적용 시점을 고른다.** 프레임 루프가 도는 동안의 리사이즈는 다음 프레임 이벤트를 보내기 직전에
+  적용한다 (`WGPUCanvasResizeGate`). JS가 프레임을 만드는 도중에 크기가 바뀌는 것을 막는다. 루프가
+  없으면 바로 적용한다.
+
+`bindcanvasresize`는 지금처럼 레이아웃이 바뀐 시점에 나간다. 드로어블 픽셀 크기의 기준은 JS의
+`context.getSize()`다 (`docs/JS-AUTHORING.md` §6).
 
 내부적으로 뷰의 백킹 레이어 자체가 `CAMetalLayer`다 (`layerClass` 교체) — 서브레이어가 없어 합성 단계가 하나 줄어든다.
 

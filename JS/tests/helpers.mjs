@@ -106,6 +106,10 @@ export function installFrameEmitter() {
     tick(frame = { timestamp: 0, delta: 16 }) {
       for (const listener of listeners.get('webgpu:frame') || []) listener(frame);
     },
+    /** Delivers any other global event native sends (`webgpu:canvaschange`, say). */
+    emit(event, payload) {
+      for (const listener of listeners.get(event) || []) listener(payload);
+    },
     uninstall() {
       delete globalThis.lynx;
     },

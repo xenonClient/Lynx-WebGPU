@@ -162,12 +162,12 @@ depth/stencil을 한 덩어리로 복사하지 못하고, `depth32float-stencil8
 
 ## 7. 회귀 가드
 
-- `Tests/LynxWebGPUCoreTests/WGPUPixelReadbackTests.swift` — 해석 쪽. GPU가 필요 없다.
+- `iOS/Tests/LynxWebGPUCoreTests/WGPUPixelReadbackTests.swift` — 해석 쪽. GPU가 필요 없다.
   half→float(서브노멀·Inf·NaN 포함), 1.0 초과·음수 보존, BGRA 순서, 행 패딩,
   **"같은 바이트를 다른 포맷으로 읽으면 다르게 나온다"**(이번 버그의 본질), 팩된/정수 포맷 거부.
-- `Tests/LynxWebGPUTests/OffscreenReadbackTests.swift` — 표면 쪽.
+- `iOS/Tests/LynxWebGPUTests/OffscreenReadbackTests.swift` — 표면 쪽.
   포맷별 행 간격·길이(1~16B/픽셀), depth/stencil 거부, configure 전 거부.
-- `Tests/LynxWebGPUTests/RenderPipelineTests.swift` —
+- `iOS/Tests/LynxWebGPUTests/RenderPipelineTests.swift` —
   `test_anRGBA16FloatSurfaceDoesNotLoseValuesOutsideSDR`.
   실제로 `rgba16float` 표면에 그리고 되읽어, 프래그먼트가 쓴 `(2.5, 0.5, -0.25, 1.0)`과
   클리어 값 `(4, 0, 0, 1)`이 살아 있는지 본다.

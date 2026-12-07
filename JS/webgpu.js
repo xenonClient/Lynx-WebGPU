@@ -194,6 +194,32 @@ function nativeModule() {
   return modules.WebGPU;
 }
 
+/**
+ * The canvas format this runtime's surfaces take as they are — what the runtime reports as
+ * `adapterInfo().preferredCanvasFormat` (`docs/COMMAND-STREAM.md` §5-2).
+ *
+ * **It differs by platform, as it does in a browser**: `'bgra8unorm'` on Apple platforms, `'rgba8unorm'`
+ * on Android, where a surface does not offer BGRA at all. A canvas configured with the other one is
+ * rejected outright, so this must be asked of the runtime rather than assumed — it was once a constant
+ * here, and every scene came up blank on Android.
+ *
+ * It is not cached: the answer is the runtime's to change (a runtime that has not seen its first surface
+ * yet reports its best guess), and this is called at setup, never per frame. A runtime that cannot be
+ * asked, or says nothing, gets the value this shim always used.
+ *
+ * @returns {string}
+ */
+function preferredCanvasFormat() {
+  try {
+    const info = nativeModule().adapterInfo();
+    const reported = info && info.preferredCanvasFormat;
+    if (typeof reported === 'string' && reported) return reported;
+  } catch (_) {
+    // No native module yet, or an older one — fall through to the default.
+  }
+  return 'bgra8unorm';
+}
+
 // ---------------------------------------------------------------------------
 // The canvas size cache
 // ---------------------------------------------------------------------------
@@ -202,8 +228,9 @@ function nativeModule() {
  * canvasId → `{width, height}` (in pixels).
  *
  * `execute`'s response refreshes `canvases` **on every submission**, so reading the size inside a frame
- * causes no synchronous native round trip. A synchronous query (`canvasInfo`) happens exactly once,
- * when the cache is empty (= the first query right after `configure`).
+ * causes no synchronous native round trip. A synchronous query (`canvasInfo`) happens only when the cache
+ * is empty: the first query right after `configure`, and the first one after native reported that the
+ * canvas's surface changed (`webgpu:canvaschange` — see `handleCanvasChange`).
  */
 /**
  * The GPU object handle allocator — **the whole module shares one.**
@@ -406,6 +433,53 @@ const canvasSizeCache = new Map();
  * @type {Map<string, GPUCanvasContext>}
  */
 const canvasContexts = new Map();
+
+/**
+ * The global event native sends when **the surface under a canvas changed** — it was resized, it went away
+ * (the app left the screen), or a new one arrived (the app came back, the window moved to another display).
+ * The payload names the canvas: `{canvas}`.
+ */
+const CANVAS_CHANGE_EVENT = 'webgpu:canvaschange';
+
+/**
+ * Drops what was cached about a canvas whose surface changed, so the next `getSize()` /
+ * `getCurrentTexture()` asks native again.
+ *
+ * Without it the cache is corrected only by the **response** of a submission — one frame too late. That
+ * frame is built for the old size (a depth texture of the old size next to a canvas texture of the new
+ * one), the backend rejects its render pass, and the canvas shows nothing for it.
+ *
+ * The size itself is not in the event: it is read back through `canvasInfo`, the same measurement the
+ * submission response reports, so the two can never disagree. That is one synchronous query per change.
+ *
+ * @param {{canvas?: string} | undefined} event
+ * @returns {void}
+ */
+function handleCanvasChange(event) {
+  const canvasId = event ? event.canvas : undefined;
+  if (typeof canvasId !== 'string') return;
+  canvasSizeCache.delete(canvasId);
+  // Spec: replacing the drawing buffer (a resize) calls "Expire the current texture".
+  const context = canvasContexts.get(canvasId);
+  if (context) context._expireCurrentTexture();
+}
+
+/**
+ * Starts listening for `webgpu:canvaschange` — called as each canvas context is made, so it reaches code
+ * that never runs a frame loop too. The listener stays for the life of the page (a context is never
+ * discarded either). Where there is no emitter (a test runner, an old host) nothing is registered and the
+ * cache keeps being corrected by submission responses alone, as before.
+ *
+ * @returns {void}
+ */
+function listenForCanvasChanges() {
+  try {
+    const emitter = typeof lynx !== 'undefined' && lynx ? lynx.getJSModule('GlobalEventEmitter') : null;
+    if (emitter) emitter.addListener(CANVAS_CHANGE_EVENT, handleCanvasChange);
+  } catch (error) {
+    // No emitter — see above.
+  }
+}
 
 /** The filter `pushErrorScope` accepts (the spec's `GPUErrorFilter` spellings as they are). */
 const ERROR_FILTERS = ['validation', 'out-of-memory', 'internal'];
@@ -2320,7 +2394,12 @@ class GPUCanvasContext {
     this.canvasId = canvasId;
     /** @type {GPUDevice | null} */
     this._device = null;
-    this.format = 'bgra8unorm';
+    /**
+     * The configured format — empty until `configure()`. (It used to start out as `'bgra8unorm'`, which is
+     * not a format every platform's surface takes; the spec has no such attribute before configuration.)
+     * @type {string}
+     */
+    this.format = '';
     /**
      * The last configuration `getConfiguration()` will return — `null` until there is one (as in the spec).
      * @type {GPUCanvasConfiguration | null}
@@ -2343,7 +2422,9 @@ class GPUCanvasContext {
     // Spec: `configure()` calls "Expire the current texture" — it is taken again under the new configuration.
     this._expireCurrentTexture();
     this._device = configuration.device;
-    this.format = configuration.format || 'bgra8unorm';
+    // The spec requires `format`; leaving it out gets the runtime's preferred one, not a fixed spelling
+    // that only some platforms' surfaces accept.
+    this.format = configuration.format || preferredCanvasFormat();
     this._configuration = { ...configuration, format: this.format };
     this._device._recorder.push({
       op: 'configureCanvas',
@@ -2430,8 +2511,12 @@ class GPUCanvasContext {
    * The canvas's current pixel size.
    *
    * It reads a cache refreshed by the submission (`submit`) response, so calling it inside a frame costs no
-   * round trip. Right after a resize with no submission yet, it may be one frame stale — if you need
-   * immediacy, use `<webgpu-canvas>`'s `bindcanvasresize` event.
+   * round trip — **call it every frame** rather than keeping the answer. A resize empties the cache (native
+   * reports it with `webgpu:canvaschange`), so the first call after one asks native and is already right.
+   * While the canvas has no surface under it (before layout, or with the app off screen) the size is 0×0.
+   *
+   * On a host that does not send that event the cache is corrected by the next submission response only,
+   * so the answer can be one frame stale there.
    *
    * @returns {{width: number, height: number}}
    */
@@ -2610,11 +2695,13 @@ export const gpu = {
   },
 
   /**
-   * The format that best fits a canvas surface. The same as `<webgpu-canvas>`'s default.
+   * `navigator.gpu.getPreferredCanvasFormat()` — the format this platform's canvas surfaces take as they
+   * are: `'bgra8unorm'` on iOS, `'rgba8unorm'` on Android. **Use what it returns** for `configure()` and for
+   * the pipelines that draw to the canvas; a format spelled out by hand works on one platform only.
    * @returns {string}
    */
   getPreferredCanvasFormat() {
-    return 'bgra8unorm';
+    return preferredCanvasFormat();
   },
 
   /**
@@ -2632,6 +2719,7 @@ export const gpu = {
     if (!context) {
       context = new GPUCanvasContext(canvasId);
       canvasContexts.set(canvasId, context);
+      listenForCanvasChanges();
     }
     return context;
   },

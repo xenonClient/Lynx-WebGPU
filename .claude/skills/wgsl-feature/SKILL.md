@@ -10,7 +10,7 @@ description: WGSL → MSL 트랜스파일러(LynxWebGPUShader)에 문법·타입
 증상을 **최소 WGSL**로 줄이고 실제 MSL을 눈으로 본다.
 
 ```swift
-// Tests/LynxWebGPUShaderTests/ 에 임시 테스트를 넣고 돌리는 것이 가장 빠르다
+// iOS/Tests/LynxWebGPUShaderTests/ 에 임시 테스트를 넣고 돌리는 것이 가장 빠르다
 let module = try WGSLShaderModule(source: source)
 let bindings = try WGSLBindingAssigner.assign(groups: module.autoBindGroupLayouts(entryPoints: ["main"]))
 print(try module.translateToMSL(entryPoints: ["main"], bindings: bindings))
@@ -98,7 +98,7 @@ XCTAssertEqual(placement.size, 80)
 
 ## 6. 테스트 (필수)
 
-`Tests/LynxWebGPUShaderTests/WGSLTranspilerTests.swift`에 케이스를 추가한다.
+`iOS/Tests/LynxWebGPUShaderTests/WGSLTranspilerTests.swift`에 케이스를 추가한다.
 **반드시 `translate` 헬퍼를 거칠 것** — 그 안에 `MetalCompilerHarness.assertCompiles`가 들어 있다.
 
 ```swift
@@ -110,7 +110,7 @@ func test_theNewFeatureIsTranslatedToMSL() throws {
 
 문자열 단언만 있는 테스트는 받지 않는다 — "그럴듯하지만 컴파일 안 되는 MSL"이 통과해 버린다.
 
-번역 결과가 **런타임에 옳은지**까지 봐야 하면 `Tests/LynxWebGPUTests/RenderPipelineTests.swift`에
+번역 결과가 **런타임에 옳은지**까지 봐야 하면 `iOS/Tests/LynxWebGPUTests/RenderPipelineTests.swift`에
 오프스크린 렌더 테스트를 추가한다 (`gpu-smoke` 스킬 참고).
 
 ## 7. 문서

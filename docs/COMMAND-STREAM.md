@@ -15,6 +15,10 @@ Swift 쪽 디코딩은 전부 `LynxWebGPUCore`에 있다 — 여기 적힌 이�
 `WGPUBackendEngine`(Core)의 exhaustive switch 한 곳이 실행하고, 백엔드는 `WGPUBackend`
 동사 프로토콜만 구현하므로, §4에 op을 더하면 컴파일러가 모든 백엔드의 누락을 잡는다.
 
+Kotlin 쪽(Android)도 같은 이름의 파일에 같은 구조로 있다 — `Android/LynxWebGPUCore`의
+`WGPUDescriptors.kt` · `WGPUCommands.kt` · `WGPUCommand.kt` · `WGPUBackendEngine.kt`. **이 문서의 키
+철자가 두 구현 모두의 출처다** (`docs/ANDROID.md`).
+
 ---
 
 ## 1. 요청
@@ -248,6 +252,14 @@ Metal은 둘 다 느슨해서, 안 막으면 브라우저·Dawn에서만 거부�
 캔버스는 **문자열 id**로 지목한다 (`<webgpu-canvas canvas-id="…">`). 핸들이 아닌 이유는
 캔버스의 수명이 JS가 아니라 UI 트리에 달려 있기 때문이다.
 
+`format`의 기본값 `"bgra8unorm"`은 손으로 짠 스트림을 위한 것이고 **모든 플랫폼의 표면이 받는 값이
+아니다** — Android 표면은 `rgba8unorm`이어야 한다. shim은 항상 `format`을 싣고, 그 값은
+`adapterInfo().preferredCanvasFormat`(§5-2)에서 온다.
+
+Android에서는 `configureCanvas`가 **서피스보다, 때로는 엘리먼트 등록보다 먼저** 올 수 있다. 런타임은
+그것을 거부하지 않고 받아 두었다가 서피스가 오면 적용하며, 서피스가 없는 캔버스는 응답의 `canvases`에
+싣지 않는다 (`docs/ANDROID.md` §2-3).
+
 ### 4-6. 렌더 패스
 
 | op | 필드 |
@@ -351,9 +363,21 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 | `frameHandled()` | 프레임 콜백 하나가 끝났다는 ack — 티커는 이걸 받아야 다음 틱을 보낸다 (rAF식 역압, `WGPUFrameTickGate`). shim이 틱 끝에 자동으로 부르므로 번들이 직접 부를 일은 없다. 유실 시 1초 타임아웃으로 풀린다 |
 | `reset()` | 모든 GPU 객체를 버린다 |
 
+반대 방향(네이티브 → JS)의 전역 이벤트는 둘이다. 프레임을 깨우는 `webgpu:frame`(위 표)과 아래 하나다.
+
+| 전역 이벤트 | 뜻 |
+|---|---|
+| `webgpu:canvaschange` `{canvas}` | 그 캔버스 밑의 표면이 **바뀌었다** — 크기가 달라졌거나, 표면이 사라졌거나, 새 표면이 왔다. shim은 그 캔버스의 크기 캐시를 비우고 현재 텍스처를 만료시킨다. 크기는 싣지 않는다. shim이 다음에 쓸 때 `canvasInfo`로 다시 묻는데, 그 값이 배치 응답의 `canvases`와 **같은 측정**이라 둘이 어긋날 수 없다. 브리지는 런타임에 변화를 적용한 **뒤에** 보낸다 |
+
+프레임 루프가 도는 동안의 리사이즈는 레이아웃이 알린 시점이 아니라 **다음 프레임 이벤트 직전**에
+적용한다 (`WGPUCanvasResizeGate`). JS가 프레임을 만드는 도중에 캔버스 크기가 바뀌면 그 프레임은 옛
+크기의 깊이 텍스처와 새 크기의 캔버스 텍스처를 한 패스에 묶게 되고, 백엔드가 그 패스를 거부한다.
+틱 게이트가 열린 시점은 JS가 직전 프레임의 ack를 보낸 뒤라서 만들고 있는 프레임이 없다. 순서는
+`resizeCanvas` → `webgpu:canvaschange` → `webgpu:frame`이다. 루프가 없으면 바로 적용한다.
+
 ### 5-1. 스레딩·수명 규약
 
-원본은 `WebGPURuntime`(Sources/LynxWebGPUCore/WebGPURuntime.swift)의 문서 주석이다. 요약:
+원본은 `WebGPURuntime`(iOS/Sources/LynxWebGPUCore/WebGPURuntime.swift)의 문서 주석이다. 요약:
 
 | 멤버 | 스레드 | 비고 |
 |---|---|---|
@@ -395,7 +419,10 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 
 ### 5-2. `adapterInfo` 확장 키 등급
 
-명세 철자 키(`info`·`limits`·`features`·`preferredCanvasFormat`)는 필수다. 그 밖의 키:
+명세 철자 키(`info`·`limits`·`features`·`preferredCanvasFormat`)는 필수다.
+`preferredCanvasFormat`은 그 런타임의 캔버스 표면이 그대로 받는 포맷이고 **플랫폼마다 다르다** — iOS는
+`"bgra8unorm"`, Android는 `"rgba8unorm"`. shim의 `getPreferredCanvasFormat()`이 이 값을 돌려준다.
+그 밖의 키:
 
 | 등급 | 키 | 소비처 |
 |---|---|---|
@@ -415,6 +442,7 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
 | `GPURenderPassColorAttachment.depthSlice` | 읽지 않는다 — 항상 0번 슬라이스에 그린다 |
 | `GPURenderPassDescriptor.maxDrawCount` | 무시한다 (드라이버 힌트) |
 | `setBindGroup`의 `Uint32Array` 오버로드 | 없다 — 배열 형태와 결과가 같고 브리지를 건널 때 어차피 배열로 펴진다 |
+| `readBuffer`와 크기가 4의 배수가 아닌 버퍼 | **런타임마다 다르다.** Dawn 런타임(iOS · Android)은 끝 `size % 4`바이트를 필요로 하는 범위를 validation 오류로 거부한다 — Dawn이 복사와 매핑을 4바이트 단위로만 하기 때문이고(한계다), 브라우저도 그 바이트를 읽지 못한다. Metal 런타임은 읽는다. 그 밖의 범위는 offset · size가 정렬되지 않아도 어느 런타임에서나 읽힌다. 되읽을 버퍼는 크기를 4의 배수로 잡을 것 |
 
 미지원 API 전체 목록은 `docs/WEBGPU-API.md` §8에 있다.
 
@@ -433,5 +461,7 @@ uncaptured 콜백이 실패한 wgpu 호출 **안에서 동기로** 싱크를 채
    Metal(`WGPUMetalBackend`)과 Dawn(`DawnBackend`)을 함께 채울 것.
 4. JS shim이 같은 이름으로 싣는지 확인한다.
 5. **§4의 표에 행을 더한다.** 여기 없는 op은 다른 런타임에서 구현되지 않는다.
-6. 적합성 검사(`Sources/LynxWebGPUConformance`)나 계약 테스트(`Tests/LynxWebGPUTests`)를
+6. 적합성 검사(`iOS/Sources/LynxWebGPUConformance`)나 계약 테스트(`iOS/Tests/LynxWebGPUTests`)를
    더한다 — 런타임을 갈아끼워도 같은 결과가 나오는지 보는 자리다.
+7. **Android 쪽 같은 자리 넷을 함께 고친다** (`docs/ANDROID.md` §6). 같은 번들을 받으므로 한쪽만 고치면
+   그 플랫폼에서만 깨진다. 적합성 검사를 더했다면 Kotlin 스위트에도 같은 이름으로 더한다.

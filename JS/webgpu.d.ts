@@ -1221,6 +1221,11 @@ declare class GPUCanvasContext {
     canvasId: string;
     /** @type {GPUDevice | null} */
     _device: GPUDevice | null;
+    /**
+     * The configured format — empty until `configure()`. (It used to start out as `'bgra8unorm'`, which is
+     * not a format every platform's surface takes; the spec has no such attribute before configuration.)
+     * @type {string}
+     */
     format: string;
     /**
      * The last configuration `getConfiguration()` will return — `null` until there is one (as in the spec).
@@ -1277,8 +1282,12 @@ declare class GPUCanvasContext {
      * The canvas's current pixel size.
      *
      * It reads a cache refreshed by the submission (`submit`) response, so calling it inside a frame costs no
-     * round trip. Right after a resize with no submission yet, it may be one frame stale — if you need
-     * immediacy, use `<webgpu-canvas>`'s `bindcanvasresize` event.
+     * round trip — **call it every frame** rather than keeping the answer. A resize empties the cache (native
+     * reports it with `webgpu:canvaschange`), so the first call after one asks native and is already right.
+     * While the canvas has no surface under it (before layout, or with the app off screen) the size is 0×0.
+     *
+     * On a host that does not send that event the cache is corrected by the next submission response only,
+     * so the answer can be one frame stale there.
      *
      * @returns {{width: number, height: number}}
      */
@@ -1367,7 +1376,9 @@ export declare const gpu: {
      */
     requestAdapter(): Promise<GPUAdapter | null>;
     /**
-     * The format that best fits a canvas surface. The same as `<webgpu-canvas>`'s default.
+     * `navigator.gpu.getPreferredCanvasFormat()` — the format this platform's canvas surfaces take as they
+     * are: `'bgra8unorm'` on iOS, `'rgba8unorm'` on Android. **Use what it returns** for `configure()` and for
+     * the pipelines that draw to the canvas; a format spelled out by hand works on one platform only.
      * @returns {string}
      */
     getPreferredCanvasFormat(): string;

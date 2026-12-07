@@ -4,7 +4,7 @@
  * This file has two purposes:
  * 1. It pins the signatures of `NativeModules.WebGPU` so typos and missing arguments are caught at the
  *    bridge boundary. The declarations here **must match** `methodLookup` in
- *    `Sources/LynxWebGPUBridge/WebGPUNativeModule.swift` — fixing one side only breaks quietly at runtime.
+ *    `iOS/Sources/LynxWebGPUBridge/WebGPUNativeModule.swift` — fixing one side only breaks quietly at runtime.
  * 2. It does not turn on the DOM lib. The shim runs on PrimJS rather than a browser, so using a global
  *    not written here (`window`, `fetch`, `btoa`, …) is caught by type checking.
  */
@@ -66,6 +66,12 @@ interface WGPUAdapterInfo {
   info?: Record<string, any>;
   /** The spec spellings of device-dependent features (`'timestamp-query'` and the like). */
   features?: string[];
+  /**
+   * The format the runtime's canvas surfaces take as they are — what `getPreferredCanvasFormat()` returns.
+   * A required key of the contract (`docs/COMMAND-STREAM.md` §5-2); the shim falls back to `'bgra8unorm'`
+   * only for a runtime that predates it.
+   */
+  preferredCanvasFormat?: string;
 }
 
 /** What `canvasInfo` returns. */

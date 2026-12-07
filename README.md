@@ -5,6 +5,9 @@
 [Lynx](https://lynxjs.org) 번들의 JS에서 **WebGPU 모양으로 GPU에 접근**하게 해 주는 SPM 라이브러리.
 [W3C WebGPU](https://www.w3.org/TR/webgpu/)의 객체 모델과 [WGSL](https://www.w3.org/TR/WGSL/)을 Metal로 옮긴다.
 
+**Android 구현도 있다** (`Android/` — Kotlin, [Dawn](https://github.com/google/dawn) 위). 같은 번들이
+그대로 돈다. 아직 에뮬레이터에서만 검증했다 — [docs/ANDROID.md](docs/ANDROID.md).
+
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
 ```
@@ -39,7 +42,7 @@ startFrameLoop(() => {
 ```
 
 이것으로 **엔진**(`LynxWebGPU`)이 들어온다. 아래 `LynxWebGPUHost`처럼 Lynx와 맞물리는 타입은
-`Sources/LynxWebGPUBridge/`의 **네 파일을 앱 쪽 타깃에 넣어** 쓴다 — Lynx SDK의 버전·배포처를
+`iOS/Sources/LynxWebGPUBridge/`의 **네 파일을 앱 쪽 타깃에 넣어** 쓴다 — Lynx SDK의 버전·배포처를
 앱이 정할 수 있게 하기 위해서다 (`docs/LYNX-INTEGRATION.md` §2, 데모가 그 본보기다).
 
 호스트 앱 연동은 세 단계다. **런타임(GPU 백엔드)은 앱이 넣는다** — 브리지는
@@ -69,6 +72,7 @@ host.attach(to: lynxView)
 - [docs/COMMAND-STREAM.md](docs/COMMAND-STREAM.md) — 커맨드 스트림 와이어 명세 (**다른 백엔드를 만들 때의 사양서**)
 - [docs/TESTING.md](docs/TESTING.md) — 테스트 전략/하네스/컨벤션
 - [docs/ROADMAP.md](docs/ROADMAP.md) — 다음 기능 계획 (웹 라이브러리 이식 갭 → 이미지 처리 경로)
+- [docs/ANDROID.md](docs/ANDROID.md) — Android 구현: 구조, iOS와 다른 자리, 앱에 붙이기, 알려진 한계
 - [Examples/HelloTriangle.tsx](Examples/HelloTriangle.tsx) — ReactLynx 최소 예제
 
 ## 모듈
@@ -139,7 +143,7 @@ JS 스레드(터치·타이머 포함)로 번지지 않는다.
 
 ## 검증
 
-Swift 543개 + JS 175개 테스트가 30초 안에 돈다 — 시뮬레이터도 기기도 필요 없다.
+Swift 554개 + JS 184개 테스트가 30초 안에 돈다 — 시뮬레이터도 기기도 필요 없다.
 
 - 트랜스파일러 테스트는 생성된 MSL을 **실제 Metal 컴파일러로** 통과시킨다.
 - 렌더 테스트는 오프스크린 텍스처에 그린 뒤 **픽셀 값을 단언**한다 (삼각형, 유니폼, 인덱스 드로우,
@@ -172,7 +176,7 @@ cd JS && npm test    # JS shim (의존성 없음)
 
 ## 데모 앱
 
-`Projects/WebGPUDemo`에 Tuist 데모 호스트 앱과 Lynx 번들 **25종**이 들어 있다. 앱을 켜면 씬 목록이 뜨고,
+`iOS/Projects/WebGPUDemo`에 Tuist 데모 호스트 앱과 Lynx 번들 **25종**이 들어 있다. 앱을 켜면 씬 목록이 뜨고,
 각 씬은 오프스크린 하네스가 자동 검증하는 기능과 1:1로 대응한다 — 회전 삼각형, 3D 큐브(깊이 테스트),
 입자 4096개(컴퓨트 + 인스턴싱), 텍스처·샘플러, **동적 텍스처(CPU 플라스마를 매 프레임 `writeTexture`로)**,
 알파 블렌딩, **스텐실 마스크(`stencil8` 단독 포맷)**, **GPU-driven 렌더링(컴퓨트가 정한 개수로 간접 드로우)**,
@@ -185,7 +189,7 @@ cd JS && npm test    # JS shim (의존성 없음)
 전부 60fps로 돌며 Lynx의 `<text>` HUD가 캔버스 위에 합성된다.
 
 ```zsh
-mise exec -- tuist generate --no-open
+mise exec -- tuist generate --path iOS --no-open
 # Xcode에서 WebGPUDemo 실행, 또는
 xcrun simctl launch <device> org.lynxwebgpu.demo                  # 씬 목록
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # 바로 진입
@@ -195,6 +199,9 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo particles  # 바로 진�
 
 Xcode 26.2 / Swift 6.2 툴체인 · iOS 17.0+ · macOS 14.0+ (개발 루프용)
 
+Android: API 30+ · Gradle 9.5 / AGP 9.3 / Kotlin 2.2 · `androidx.webgpu` 1.0.0-alpha06
+([docs/ANDROID.md](docs/ANDROID.md) §4)
+
 매니페스트는 `swift-tools-version: 6.0`이고 컴파일은 **Swift 5 언어 모드**다 — GPU 객체 그래프를
 컴파일러 격리 대신 명시적 락으로 지키기 때문이다 (`Package.swift` 상단 주석 · `docs/ARCHITECTURE.md` §7).
 Swift 6 언어 모드를 쓰는 앱에서도 그대로 링크된다.
@@ -202,15 +209,15 @@ Swift 6 언어 모드를 쓰는 앱에서도 그대로 링크된다.
 **Lynx SDK는 이 패키지가 가져오지 않는다** — 앱이 고른 것을 쓴다 (외부 의존성 0).
 데모 앱은 [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)를
 직접 물고 있다 (device + simulator 슬라이스 포함) — 이는 **데모의 선택**이지 라이브러리의
-요구사항이 아니다. 다른 저장소·버전으로 바꾸려면 `Projects/WebGPUDemo/Project.swift`만 고치면 된다.
+요구사항이 아니다. 다른 저장소·버전으로 바꾸려면 `iOS/Projects/WebGPUDemo/Project.swift`만 고치면 된다.
 
 ## 참고
 
 - [Dawn](https://dawn.googlesource.com/dawn) (Google의 WebGPU 구현, BSD-3-Clause) — 명세 해석의
-  기준으로 참고했고, `Projects/DawnCheck`가 프리빌트 바이너리를 링크해 **같은 적합성 스위트로
+  기준으로 참고했고, `iOS/Projects/DawnCheck`가 프리빌트 바이너리를 링크해 **같은 적합성 스위트로
   교차 검증**한다. 라이브러리 product는 Dawn을 링크하지 않는다.
 - [react-native-webgpu](https://github.com/wcandillon/react-native-webgpu) (MIT) — 레이어 분할을
   참고했다 (`docs/extra/RN-WEBGPU-LAYERING.md`). 코드는 이식하지 않았다.
 
-데모·검증 앱을 배포할 때 실을 오픈소스 고지 원문은 [Projects/NOTICES.md](Projects/NOTICES.md)에
+데모·검증 앱을 배포할 때 실을 오픈소스 고지 원문은 [iOS/Projects/NOTICES.md](iOS/Projects/NOTICES.md)에
 모아 두었다 (라이브러리 product만 쓰면 해당 없음 — 외부 의존성 0).

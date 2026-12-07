@@ -9,36 +9,39 @@ Lynx-WebGPU — [Lynx](https://lynxjs.org) 렌더 엔진 위에서, Lynx 번들�
 Swift 6.2 / iOS 17.0+ / macOS 14.0+. **이 패키지는 외부 의존성이 0이다** — Lynx SDK의 버전·배포처는
 앱이 정한다 (`docs/LYNX-INTEGRATION.md` §1). 데모 앱은 [xenonClient/Lynx-XCFramework](https://github.com/xenonClient/Lynx-XCFramework)를 직접 물고 있다.
 
+**Android 구현이 `Android/`에 따로 있다** — 같은 JS 번들, 같은 커맨드 스트림 계약을 Kotlin으로 받는다.
+GPU 백엔드는 Dawn(`androidx.webgpu`) 하나다. iOS와 갈라진 자리와 그 이유는 `docs/ANDROID.md`.
+
 설계: `docs/ARCHITECTURE.md` · 지원 API: `docs/WEBGPU-API.md` · WGSL 서브셋: `docs/WGSL.md` ·
 Lynx 연동: `docs/LYNX-INTEGRATION.md` · 커맨드 스트림 명세: `docs/COMMAND-STREAM.md` ·
 번들(JS) 작성: `docs/JS-AUTHORING.md` ·
-테스트: `docs/TESTING.md` · 로드맵: `docs/ROADMAP.md`
+테스트: `docs/TESTING.md` · 로드맵: `docs/ROADMAP.md` · Android: `docs/ANDROID.md`
 
 ## Build & Test
 
 ```zsh
 # macOS 개발 루프 — Lynx 없이 엔진/트랜스파일러만 빌드·테스트 (가장 빠르다)
 swift build
-swift test                                   # 543개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
+swift test                                   # 554개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
 swift test --filter LynxWebGPUShaderTests    # WGSL → MSL 트랜스파일러만
 swift test --filter RenderPipelineTests      # GPU 오프스크린 렌더 검증
 swift test --filter ConformanceTests         # 적합성 스위트(31검사) — 런타임 무관 계약
 
-# 외부 백엔드 주입 검증 — Core의 public 표면을 바꿨으면 반드시 (회귀 훅에는 없다)
-swift build --package-path Examples/ExternalRuntime
-swift run --package-path Examples/ExternalRuntime external-runtime-check
+# 외부 백엔드 주입 검증 — Core의 public 표면을 바꿨으면 반드시 (회귀 스크립트에는 없다)
+swift build --package-path iOS/Examples/ExternalRuntime
+swift run --package-path iOS/Examples/ExternalRuntime external-runtime-check
 
 # iOS 적합성 — **같은 31검사를 두 백엔드 모두** 시뮬레이터에서 돌린다 (docs/TESTING.md §2-1).
 # `swift test`는 macOS라 드라이버·GPU 패밀리가 다르다. 실려 나가는 곳은 iOS이므로 여기서도 잰다.
 # 데모와 **같은 워크스페이스**다 — 위의 tuist generate가 스킴 넷(WebGPUDemo·WebGPUCheck·DawnCheck·DawnDemo)을 다 만든다.
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUCheck \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli test  # Metal
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnCheck \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli test  # Dawn
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 175개
+cd JS && npm test            # node 내장 러너, 184개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -54,8 +57,8 @@ swift build --scratch-path .build-ios-device --sdk "$(xcrun --sdk iphoneos --sho
 # 브리지를 고쳤으면 반드시 아래 xcodebuild까지 돌릴 것.
 
 # 데모 호스트 앱 (Tuist) — 브리지 검증 + 눈으로 확인
-mise exec -- tuist generate --no-open
-arch -arm64 xcodebuild -workspace LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
+mise exec -- tuist generate --path iOS --no-open
+arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme WebGPUDemo \
   -configuration Debug -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath .derivedData-cli build
 xcrun simctl launch <device> org.lynxwebgpu.demo               # 씬 목록 화면
@@ -63,10 +66,18 @@ xcrun simctl launch <device> org.lynxwebgpu.demo -demo wgsl    # 바로 진입 (
 xcrun simctl launch <device> org.lynxwebgpu.demo -demo interactive -cardTilt 0.42  # 카드를 고정 각도로
 
 # 데모 Lynx 번들 다시 만들기
-cd Projects/WebGPUDemo/DemoSrc && mise exec -- npm run sync
+cd Demo && mise exec -- npm run sync
 
 # 외부 WGSL 코퍼스 호환성 리포트 (트랜스파일러를 크게 고친 뒤 반드시)
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
+
+# Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 205개 — 호스트 JVM, 에뮬레이터 불필요
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 19개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
+adb logcat -d -s WebGPUConformance                              # 검사별 결과
+cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo triangle   # 씬 바로 진입
+adb exec-out screencap -p > .tmp/shot.png
 ```
 
 ## Architecture
@@ -105,7 +116,7 @@ LynxWebGPUBridge  ← Core, Lynx                NativeModule(`NativeModules.WebG
   Dawn `DawnBackend`가 같은 엔진 위에서 실제로 그렇게 돈다).
 - **Lynx 심볼(`LynxModule`, `LynxUI` 등)은 LynxWebGPUBridge 안에서만** 참조하고 반드시 `#if canImport(Lynx)` 가드 안에 둔다.
   **이 패키지는 Lynx를 의존성으로 가져오지 않는다** — 버전·배포처를 앱이 정하게 하기 위해서다
-  (`docs/LYNX-INTEGRATION.md` §1). 그래서 `Sources/LynxWebGPUBridge/`는 **SPM 타깃이 아니고**,
+  (`docs/LYNX-INTEGRATION.md` §1). 그래서 `iOS/Sources/LynxWebGPUBridge/`는 **SPM 타깃이 아니고**,
   Lynx가 보이는 앱 쪽 타깃(데모의 Tuist 타깃 · 앱 타깃 직접)에서 컴파일된다. `swift build`로는 가드가 꺼진 채 지나가므로 **브리지 수정은 데모 앱 빌드로 확인**할 것.
 - **MSL 방출은 셰이더 모듈 생성 시점이 아니라 파이프라인 생성 시점에** 한다. `@group/@binding` → Metal 인덱스 배정이
   파이프라인 레이아웃에 달려 있기 때문이다 (Dawn이 셰이더를 레이아웃마다 다시 컴파일하는 것과 같은 이유).
@@ -113,8 +124,15 @@ LynxWebGPUBridge  ← Core, Lynx                NativeModule(`NativeModules.WebG
 
 ## Directory Structure
 
+**루트에는 플랫폼 공용 자산만 둔다** (`JS/` · `Demo/` · `docs/` · `Examples/HelloTriangle.tsx`).
+Swift로 쓴 것(엔진·브리지·테스트·데모 호스트 앱·Tuist 설정)은 전부 `iOS/` 아래다 — macOS 개발 루프용
+코드도 여기 들어 있다. Kotlin으로 쓴 것은 전부 `Android/` 아래다. iOS 명령은 **저장소 루트에서**
+(`swift build` · `tuist generate --path iOS`), Android 명령은 **`Android/`에서**(`./gradlew …`) 돌린다.
+
 ```
-Sources/
+Package.swift            — **루트에 남는다.** SPM은 패키지 URL의 루트에서만 매니페스트를 읽으므로 소스와 함께
+                          `iOS/`로 내릴 수 없다 (제약에 따른 타협이다). 타깃마다 `path:`로 `iOS/` 아래를 가리킨다.
+iOS/Sources/
 ├── LynxWebGPUCore/     — WGPUEnums / WGPUDescriptors / WGPUCommands(op 인자) /
 │                         WGPUCommand(op → 케이스 디스패치 표) / WGPUValueReader
 │                         WGPUHandle / WGPUError / WGPUAssetProvider
@@ -124,6 +142,7 @@ Sources/
 │                         디스패치·검증·오류 스코프·프레임 수명·매핑 게이트·직렬화 락) ·
 │                         WGPUEngineObjects(핸들 메타데이터 래퍼) · WGPUImageDecoder(ImageIO)
 │                         WGPUFrameCoordinator(present 시점·in-flight 회계 — 백엔드 무관)
+│                         WGPUFrameTickGate(JS 역압) · WGPUCanvasResizeGate(리사이즈를 프레임 경계까지 보류)
 │                         WGPUSharedTexture(공유 텍스처 요청·리사이즈 규칙·브리지 진입점)
 ├── LynxWebGPUShader/   — WGSLLexer → WGSLParser → WGSLReflection → MSLEmitter
 │                         WGSLLayout(vec3 배치 보정) · WGSLBindings(Metal 인덱스 배정)
@@ -139,8 +158,8 @@ Sources/
 │                         검사는 여기 들어올 수 없다 (다른 런타임에서 안 돈다)
 ├── LynxWebGPUBridge/   — LynxWebGPUHost / WebGPUNativeModule / WebGPUCanvasUI / WebGPUFrameTicker
 └── (다른 백엔드)        — 이 저장소 밖. `WGPUBackend` 동사를 구현해 `WGPUBackendEngine`에
-                          얹으면 오케스트레이션 없이 런타임이 된다 (Projects/DawnCheck가 실물)
-Tests/
+                          얹으면 오케스트레이션 없이 런타임이 된다 (iOS/Projects/DawnCheck가 실물)
+iOS/Tests/
 ├── LynxWebGPUCoreTests/    — 디스크립터·커맨드 디코딩, 핸들 레지스트리, 와이어 정책, 프레임 회계
 ├── LynxWebGPUShaderTests/  — 트랜스파일 + **실제 Metal 컴파일러 통과 검증**(MetalCompilerHarness)
 └── LynxWebGPUTests/        — 오프스크린 GPU 렌더 검증(RenderHarness) + 커맨드 해석기 계약
@@ -148,18 +167,27 @@ JS/                     — webgpu.js(클라이언트 shim) / webgpu.d.ts(**JSDo
                           lynx-env.d.ts(호스트 전역·네이티브 모듈 선언) · tsconfig.json(검사·선언 생성 전용)
                           tests/(node:test — 코덱·캔버스 크기·수명)
 Examples/HelloTriangle.tsx  — ReactLynx 최소 예제
-Examples/ExternalRuntime/   — 외부 백엔드 주입 검증 픽스처 (Core+Conformance만 링크하는 중첩 SPM)
-Projects/WebGPUDemo/    — Tuist 데모 호스트 앱 (Sources/) + 데모 번들 rspeedy 소스 (DemoSrc/)
+iOS/Examples/ExternalRuntime/   — 외부 백엔드 주입 검증 픽스처 (Core+Conformance만 링크하는 중첩 SPM)
+Demo/                   — 데모 번들 rspeedy 소스. **플랫폼 공용**이라 루트에 둔다 — 같은 번들을 모든
+                          호스트 앱이 그대로 싣는다. `npm run sync`가 iOS 데모의 Resources/로 복사한다.
+iOS/Projects/WebGPUDemo/    — Tuist 데모 호스트 앱 (Sources/) + 번들 사본 (Resources/ — `Demo/`의 빌드 산출물)
                           Tools/ — 빌드 시점 애셋 변환 (HDR HEIC → GPU가 바로 먹는 바이너리)
                           Tests/ — **Metal 런타임의 iOS 적합성·하드닝** (스킴 WebGPUCheck).
                           DawnCheck와 같은 스위트를 같은 목적지에서 돌린다 — 기본 백엔드가
                           실험 백엔드보다 검증이 얇아지지 않게.
-Projects/DawnCheck/     — 진짜 Dawn 위의 백엔드 (루트 워크스페이스의 별도 프로젝트, 시뮬레이터
+iOS/Projects/DawnCheck/     — 진짜 Dawn 위의 백엔드 (`iOS/` 워크스페이스의 별도 프로젝트, 시뮬레이터
                           전용). DawnBackend가 `WGPUBackend`를 구현하고 공유 엔진에 얹힌다.
                           스킴 둘: DawnCheck(오프스크린 적합성 31검사) ·
                           DawnDemo(화면 실증 앱 — 데모 씬·브리지·JS 무변경, 런타임만 Dawn)
-Tuist.swift · Workspace.swift — 데모 앱 전용. 라이브러리 자체는 SPM만으로 완결된다
-docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION / JS-AUTHORING / TESTING
+iOS/Tuist.swift · iOS/Workspace.swift — 데모 앱 전용. 라이브러리 자체는 SPM만으로 완결된다
+Android/                — Gradle 프로젝트 (모듈 넷 — docs/ANDROID.md §1). iOS의 같은 이름 타깃과 대응한다
+├── LynxWebGPUCore/     — 계약: 디코딩 · 와이어 정책 · WGPUBackend(동사) · WGPUBackendEngine.
+│                         **순수 Kotlin/JVM** — android·androidx를 import하지 않는다 (호스트 JVM 테스트)
+├── LynxWebGPUConformance/ — 적합성 스위트(31검사). iOS 것과 이름·순서·보내는 명령이 같다
+├── LynxWebGPU/         — dawn/(Dawn 백엔드 — androidx.webgpu) · bridge/(모듈·캔버스·티커) ·
+│                         LynxWebGPUContext(엔진 + Dawn) · LynxWebGPUHost. Lynx는 compileOnly
+└── app/                — 데모 호스트 앱. 번들은 iOS/Projects/WebGPUDemo/Resources를 assets로 **읽는다**
+docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION / JS-AUTHORING / TESTING / ANDROID
 .claude/skills/         — webgpu-command / wgsl-feature / gpu-smoke
 ```
 
@@ -177,14 +205,16 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 
 태그를 문서 갱신 커밋 **뒤에** 옮기는 것을 잊지 말 것 (`git tag -f <버전> HEAD`).
 
-## 회귀 테스트 훅
+## 회귀 테스트
 
-작업이 끝날 때 `.claude/hooks/regression.sh`가 자동으로 돈다 (`.claude/settings.json`의 Stop 훅).
+**작업을 마치기 전에 `.claude/hooks/regression.sh`를 직접 돌린다.** 자동으로 돌지 않는다 —
+예전에는 Stop 훅이었는데, 에이전트의 턴이 끝날 때마다(서브에이전트 포함) 돌아서 여럿이 동시에
+일하면 `swift test`가 겹쳐 전체가 느려졌다. 추적되지 않는 파일만 있어도 "변경 있음"으로 본다.
 **변경이 없으면 건너뛴다.** 도는 것:
 
 1. `npm run typecheck` — JSDoc이 빠지면 여기서 걸린다
 2. `webgpu.d.ts` 드리프트 — 다시 뽑아 보고 달라지면 실패 (구현보다 뒤처졌다는 뜻)
-3. 데모 사본(`DemoSrc/src/webgpu.js`) 드리프트
+3. 데모 사본(`Demo/src/webgpu.js`) 드리프트
 4. `npm test` · `swift test`
 
 층이 넷이라(엔진 · shim · 트랜스파일러 · 데모 번들) 한 층만 고치고 넘어가면 조용히 어긋난다.
@@ -209,20 +239,20 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   단 `CAMetalLayer` 프로퍼티 설정은 메인 스레드 전용이라 **비동기**로 넘긴다 (`main.sync`는 교착 위험 — `WGPUMetalLayerSurface` 참고).
 - **`JS/webgpu.js`를 고치면 JSDoc을 반드시 함께 쓰거나 갱신한다.** 공개 선언 `JS/webgpu.d.ts`는
   손으로 쓰는 파일이 아니라 **JSDoc에서 뽑아내는 산출물**이다 (`cd JS && npm run types`).
-  - **고쳤으면 반드시 이 두 개를 직접 돌린다** — 훅이 대신해 주지 않는다:
+  - **고쳤으면 반드시 이 두 개를 직접 돌린다** — 대신해 주는 것이 없다:
     ```zsh
     cd JS && npm run typecheck   # JSDoc이 빠졌으면 여기서 걸린다
     cd JS && npm run types       # webgpu.d.ts 재생성
     ```
     타입 없이 커밋하면 `npm run typecheck`가 CI/다음 작업에서 터지고, `npm run types`를
     빠뜨리면 공개 선언이 구현보다 뒤처진다 (지금까지 실제로 반복된 드리프트다).
-  - **파일에 `// @ts-check`를 넣지 말 것.** 데모(`Projects/WebGPUDemo/DemoSrc/src/`)가 이 파일을
+  - **파일에 `// @ts-check`를 넣지 말 것.** 데모(`Demo/src/`)가 이 파일을
     복사해 쓰는데 거기엔 `lynx-env.d.ts`가 없어 빌드가 깨진다. 검사는 `JS/tsconfig.json`의
     `checkJs`가 켠다.
   - 호스트 전역(`NativeModules.WebGPU` 등)의 시그니처는 `JS/lynx-env.d.ts`에 있고,
     **`WebGPUNativeModule.swift`의 `methodLookup`과 짝이 맞아야 한다.** 한쪽만 고치면 런타임에 깨진다.
   - shim을 고쳤으면 데모 사본도 맞춘다:
-    `cp JS/webgpu.js JS/webgpu.d.ts Projects/WebGPUDemo/DemoSrc/src/`
+    `cp JS/webgpu.js JS/webgpu.d.ts Demo/src/`
 - **호스트가 넘긴 페이로드는 `WGPUValueReader`에 바로 넣지 말고 `WGPUPayload.materialize(_:)`를 먼저 거친다.**
   `NSDictionary`를 `[String: Any]`로 받으면 최상위 한 겹만 네이티브로 옮겨지고, 중첩 컨테이너는
   호스트 소유 객체를 가리키는 창으로 남는다 — 배치 후반의 명령이 그 창을 읽다가 죽는다
@@ -248,7 +278,7 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   로컬 테스트는 통과하는데 실제 셰이더 통과율이 내려가는 변경이 실제로 있었다.
 - WGSL 식별자가 MSL 예약어(`texture` `sampler` `device` `char` …)와 충돌하면 방출기가 이름을 바꾼다.
   **선언과 사용처가 같은 `MSLTypeMapping.identifier(_:)`를 거쳐야** 한다 — 한쪽만 고치면 조용히 깨진다.
-- 데모 앱에 **소스나 리소스 파일을 추가/삭제한 뒤에는 반드시 `mise exec -- tuist generate`** 로 재생성한다.
+- 데모 앱에 **소스나 리소스 파일을 추가/삭제한 뒤에는 반드시 `mise exec -- tuist generate --path iOS`** 로 재생성한다.
   소스를 빠뜨리면 "cannot find type in scope"로 깨지고, **번들(.lynx.bundle)을 빠뜨리면 앱이 조용히
   "…lynx.bundle is not in the app bundle"을 띄운다** — glob은 생성 시점에 펼쳐진다. 라이브러리 쪽은 SPM이라 재생성이 필요 없다.
 - **iOS 시뮬레이터는 간접 드로우·디스패치를 지원하지 않는다** (Apple GPU family 2로 보고 —
@@ -263,6 +293,12 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 - **EDR(HDR 출력)은 시뮬레이터에서 확인할 수 없다.** 실기기 디스플레이 기능이라 스크린샷에도
   안 잡힌다. `hdr` 씬의 EDR 버튼은 실기기에서만 의미가 있다 (`docs/WEBGPU-API.md` §2).
   값이 실제로 1.0을 넘는지는 같은 씬의 **클리핑 표시**로 확인한다 — 그건 화면과 무관하다.
+- **`<webgpu-canvas>` 엘리먼트는 런타임을 직접 부르지 않고 호스트(`LynxWebGPUHost`)를 거친다.**
+  표면이나 크기가 바뀌면 호스트가 JS에 `webgpu:canvaschange`를 보내고, 프레임 루프가 도는 동안의
+  리사이즈는 다음 프레임 이벤트 직전까지 미룬다 (`WGPUCanvasResizeGate`). 엘리먼트에서
+  `host.runtime.resizeCanvas`를 바로 부르면 shim의 크기 캐시가 옛 값으로 남아, 바뀐 뒤 프레임이
+  크기가 어긋난 깊이 텍스처로 거부된다 (회전·폴더블 전환에서 실제로 겪었다). 같은 이유로
+  **씬은 `context.getSize()`를 매 프레임 읽는다** — 캐시 읽기라 비용이 없다 (`docs/JS-AUTHORING.md` §6).
 - **`<webgpu-canvas>`의 터치는 Lynx 표준 이벤트를 쓴다** (`bindtouchstart` 등). UIKit `touchesBegan`을
   가로채면 Lynx의 hitTest·pointer-events·버블링·제스처 아레나를 우회해 웹과 다르게 동작한다
   (`docs/LYNX-INTEGRATION.md` §6).
@@ -282,5 +318,30 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 - **`swift test`는 시뮬레이터의 데모 앱을 끄고 돌린다.** 60fps 씬이 같은 Mac GPU를 쓰는 동안에는
   `QuerySetTests/test_timestampsIncreaseAcrossAPassBoundary`(GPU 타임스탬프 카운터)가 간헐적으로
   실패한다 — 코드 문제가 아니라 카운터 샘플링 경합이다. `xcrun simctl terminate <device> org.lynxwebgpu.demo`
-  후에는 재현되지 않는다 (Stop 훅의 회귀 테스트도 같은 이유로 막힐 수 있다).
+  후에는 재현되지 않는다 (회귀 스크립트도 같은 이유로 막힐 수 있다).
 - 임시 산출물(빌드 로그, 렌더 덤프 PNG 등)은 `.tmp/` 아래에 둔다 (git-ignored).
+
+### Android
+
+- **op을 더하거나 고치면 Kotlin 쪽도 함께 고친다** (`docs/ANDROID.md` §6). 디코딩의 키 철자는 Swift에서
+  복사한다 — 두 플랫폼이 같은 번들을 받으므로, 한쪽만 고치면 그 플랫폼에서만 조용히 깨진다.
+- **Kotlin Core의 이름은 Swift Core와 같다.** enum 상수만 Swift case의 첫 글자를 대문자로 바꾼 것이다
+  (`.rgba8unorm` → `Rgba8unorm`). 이름을 "Kotlin답게" 고치지 말 것 — 두 구현을 나란히 놓고 읽는다.
+- **와이어에서 온 정수는 `Long`으로 둔다.** `Int`로 받으면 2^31을 넘는 값이 조용히 잘린다. Dawn이 받는
+  32비트로 좁히는 것은 백엔드의 `dawnU32` 계열이 범위 검사와 함께 한다.
+- **`androidx.webgpu` 객체는 `close()`를 불러야 풀린다** (finalizer가 없다). 백엔드가 엔진에 넘기는
+  객체는 엔진이 `release()`를 정확히 한 번 부르고, 백엔드가 내부에서 잠깐 만든 것(인코더·커맨드
+  버퍼·임시 뷰)은 백엔드가 닫는다. **닫힌 객체를 Dawn에 넘기면 검증 오류가 아니라 프로세스가 죽는다.**
+- **콜백 안에서 던지지 말 것.** uncaptured·device-lost·완료 콜백은 JNI에서 불린다 — 예외가 나가면
+  프로세스가 죽는다. 싱크에 넣거나 플래그만 세운다.
+- **KDoc 안에 `/*`를 쓰지 말 것** (`'LynxWebGPU/*'` 같은 글롭). Kotlin은 블록 주석이 중첩되므로 거기서
+  주석이 하나 더 열리고 파일 끝에서 "Unclosed comment"로 깨진다.
+- **계측 테스트를 동시에 둘 돌리지 말 것.** 같은 테스트 패키지를 설치하므로 서로의 APK를 지워, 코드와
+  무관한 "Process crashed"가 난다.
+- **에뮬레이터의 Vulkan은 소프트웨어 래스터라이저(llvmpipe)다.** 정확성은 재지만 성능은 못 잰다. 그리고
+  **압축 텍스처(ASTC·BC·ETC2)를 만들면 장치를 잃는다** — 지원한다고 광고해 놓고 생성에서 실패한다.
+  `images`·`three` 씬이 여기 걸린다 (`docs/ANDROID.md` §5-2).
+- **캔버스 포맷을 직접 적지 말 것.** Android 표면은 `bgra8unorm`을 받지 않는다 — 씬은
+  `gpu.getPreferredCanvasFormat()`이 준 값을 쓴다 (iOS `bgra8unorm`, Android `rgba8unorm`).
+- 데모 번들을 다시 만들었으면(`cd Demo && npm run sync`) Android 앱은 **다시 빌드만** 하면 된다 —
+  번들을 복사하지 않고 iOS 데모의 Resources를 읽는다.

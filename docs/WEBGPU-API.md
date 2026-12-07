@@ -11,7 +11,7 @@ import gpu, { GPUBufferUsage, GPUTextureUsage, GPUShaderStage, startFrameLoop } 
 const adapter = await gpu.requestAdapter()          // adapterInfo (동기 네이티브 호출)
 const device  = await adapter.requestDevice()
 const context = gpu.getCanvasContext('main')        // <webgpu-canvas canvas-id="main">
-const format  = gpu.getPreferredCanvasFormat()      // "bgra8unorm"
+const format  = gpu.getPreferredCanvasFormat()      // iOS "bgra8unorm" · Android "rgba8unorm"
 ```
 
 `adapter.limits`는 **명세 `GPUSupportedLimits`의 전 항목**을 명세 철자 그대로 싣는다 —
@@ -63,7 +63,7 @@ adapter.info.device          // '' — Metal에 벤더 식별자 개념이 없�
 context.configure({ device, format, alphaMode: 'opaque' })   // configureCanvas
 const texture = context.getCurrentTexture()                  // getCurrentTexture
 const view = texture.createView()                            // createTextureView
-const { width, height } = context.getSize()                  // 캐시 (execute 응답으로 갱신)
+const { width, height } = context.getSize()                  // 캐시 — 매 프레임 읽는다
 
 context.getConfiguration()   // 마지막 설정 (없으면 null)
 context.unconfigure()        // 다시 configure하기 전까지 그릴 수 없다
@@ -81,7 +81,10 @@ context.unconfigure()        // 다시 configure하기 전까지 그릴 수 없�
   반영된 뒤 프레임부터 정상이다. Dawn 백엔드는 같은 `usage`를 표면 설정에 넘기되, 표면이 지원하지
   않는 비트는 검증 오류로 알리고 뺀다.
 - `getSize()`는 **제출 응답의 `canvases`로 갱신되는 캐시**를 읽는다. 동기 네이티브 조회는
-  캐시가 빌 때(= `configure` 직후) 한 번뿐이므로 프레임 안에서 불러도 왕복이 없다.
+  캐시가 빌 때만 하므로 프레임 안에서 불러도 왕복이 없다. 캐시는 `configure` 직후와, 네이티브가
+  캔버스 변화를 알릴 때(`webgpu:canvaschange` — 회전·폴더블 전환·표면 교체) 빈다. 드로어블 크기는
+  웹과 달리 **네이티브 레이아웃이 정하고 실행 중에 바뀐다** — 크기에 맞춰 만든 텍스처는 프레임마다
+  `getSize()`와 비교해 다시 만들 것 (`docs/JS-AUTHORING.md` §6).
 - `unconfigure()`는 포맷을 바꿔 재구성하는 코드(HDR 토글 등)가 밟는 자리다. 이후
   `getCurrentTexture()`는 거부된다. **이미 화면에 나간 프레임을 지우지는 않는다** — 브라우저는
   캔버스를 투명 검정으로 비우지만, 여기서 그러려면 표면을 클리어해 present해야 하고

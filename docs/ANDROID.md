@@ -1,0 +1,310 @@
+# Android
+
+Android 구현은 `Android/` 아래에 있다. **JS 번들은 iOS와 같은 것을 그대로 쓰고**, 그 밑의 런타임만
+Kotlin으로 다시 썼다. GPU 백엔드는 [Dawn](https://github.com/google/dawn) 하나이고,
+Google의 Kotlin 바인딩 [`androidx.webgpu`](https://developer.android.com/jetpack/androidx/releases/webgpu)로 부른다.
+
+계약은 iOS와 같다 — `docs/COMMAND-STREAM.md`가 두 플랫폼의 사양서다. 이 문서는 **Android에서만
+다른 것**을 적는다: 모듈 구성, iOS 구현과 갈라진 자리와 그 이유, 앱에 붙이는 법, 알려진 한계.
+
+---
+
+## 1. 구조
+
+Gradle 모듈 넷이고, iOS의 SPM 타깃과 이름이 같은 것끼리 대응한다.
+
+```
+LynxWebGPUCore         ← (없음)          계약 — 디코딩 · 와이어 정책 · 엔진 · 백엔드 동사 인터페이스.
+                                         순수 Kotlin/JVM이다 (android · androidx를 import하지 않는다).
+LynxWebGPUConformance  ← Core            런타임 무관 적합성 스위트(31검사). 순수 Kotlin/JVM.
+LynxWebGPU             ← Core, Lynx(*)   Dawn 백엔드 + 런타임 조립 + Lynx 브리지. Android 라이브러리.
+app                    ← LynxWebGPU      데모 호스트 앱. iOS 데모와 같은 번들을 띄운다.
+```
+
+(*) Lynx는 `compileOnly`다 — §3-1.
+
+| iOS | Android | 비고 |
+|---|---|---|
+| `LynxWebGPUCore` (Swift) | `LynxWebGPUCore` (Kotlin) | 타입 · 프로퍼티 · 함수 이름이 같다. enum 상수만 첫 글자가 대문자다 (`.rgba8unorm` → `Rgba8unorm`) |
+| `LynxWebGPUShader` | — | 없다. WGSL은 Dawn(Tint)이 SPIR-V로 내린다 |
+| `LynxWebGPU` (Metal 백엔드) | — | 없다. Android의 백엔드는 Dawn뿐이다 |
+| `iOS/Projects/DawnCheck`의 `DawnBackend` | `LynxWebGPU`의 `dawn/DawnBackend` | 같은 `webgpu.h` 표면을 부르므로 동사 단위로 대응한다 |
+| `LynxWebGPUBridge` (소스) | `LynxWebGPU`의 `bridge/` | 모듈 · 캔버스 엘리먼트 · 프레임 티커 · 호스트 |
+| `LynxWebGPUConformance` | `LynxWebGPUConformance` | 검사 31개의 이름 · 순서 · 보내는 명령이 같다 |
+
+**Core가 순수 JVM인 이유는 iOS에서 Core가 Metal-free인 이유와 같다.** 디코딩과 엔진을 에뮬레이터
+없이 몇 초 만에 테스트하려는 것이고, 모듈 경계가 그것을 강제한다 — `android.*`와
+`androidx.webgpu.*`가 이 모듈의 클래스패스에 아예 없다.
+
+## 2. iOS 구현과 다른 자리
+
+### 2-1. 엔진은 네이티브 검증 백엔드를 전제한다
+
+iOS의 `WGPUBackendEngine`에는 Metal처럼 검증이 느슨한 API를 위한 명세 검증이 있고, Dawn 위에서는
+전부 꺼진 채로 돈다(`validatesNatively`). **Kotlin 엔진은 그 꺼진 경로만 옮겼다.** Android의 백엔드가
+Dawn 하나라서, 실행되지 않는 코드를 들고 다니지 않기로 한 것이다.
+
+- 잘못된 값은 Dawn의 검증기가 거부한다. 그 오류는 uncaptured 콜백으로 들어오고, 엔진이 **명령마다**
+  걷어서 그 명령이 실행될 때 열려 있던 오류 스코프에 귀속시킨다 (`docs/COMMAND-STREAM.md` §4-9).
+- 엔진에 남은 검사는 핸들 조회, 매핑 게이트, 패스 상태, 그리고 음수 · 32비트 초과 · 산술 오버플로를
+  막는 것이다. JVM에서는 이런 값이 트랩이 아니라 조용한 래핑이 되므로 iOS보다 오히려 더 필요하다.
+- 이 전제는 생성자가 검사한다. 네이티브 검증이 없는 백엔드로 엔진을 만들면 던진다.
+- 백엔드 동사 인터페이스(`WGPUBackend`)는 iOS와 1:1로 남겼다. 이 엔진이 부르지 않는 동사가 몇 개
+  있지만(`popFrameDebugGroups` 등) 빼지 않았다 — op을 더할 때 두 플랫폼을 나란히 놓고 고치기 위해서다.
+
+### 2-2. 백엔드 객체를 명시적으로 해제한다
+
+`androidx.webgpu`의 객체에는 finalizer가 없다. `close()`를 부르지 않으면 네이티브 참조가 샌다.
+iOS에서는 엔진이 래퍼를 놓는 순간 ARC가 하던 일이라 Swift 엔진에는 해제 코드가 없고, **Kotlin
+엔진에는 있다.**
+
+- 백엔드가 엔진에 넘기는 객체는 전부 `WGPUBackend.Object`이고, 엔진이 `release()`를 **정확히 한 번**
+  부른다 — 핸들이 `destroy`될 때, 다른 객체에 밀려날 때, 프레임과 함께 만료될 때, `reset()` 때.
+- **해제는 배치 끝으로 미룬다.** 배치 도중 `destroy`된 객체를 그 배치의 남은 명령이 아직 쓸 수 있다
+  (현재 파이프라인, 바인드된 그룹, 열린 패스의 어태치먼트). 닫힌 객체를 JNI에 넘기면 검증 오류가
+  아니라 프로세스가 죽는다.
+- `LynxWebGPUContext`도 `close()`해야 한다. 장치와 인스턴스는 네이티브이고 GC가 거두지 않는다.
+
+### 2-3. 캔버스와 서피스의 수명이 다르다
+
+iOS에서는 엘리먼트가 레이어를 처음부터 끝까지 갖고 있어서 `attachCanvas(identifier:layer:)` 하나다.
+Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의 서피스가 따로 산다.**
+
+- 서피스는 엘리먼트보다 늦게 생긴다. 뷰가 창에 붙고 나서야 `Surface`가 오는데, 잰 값으로 70ms쯤
+  뒤다.
+- 서피스는 앱이 백그라운드로 갈 때 파괴되고 돌아올 때 새로 생긴다.
+- JS는 `configure()`를 마운트 직후 **한 번만** 부른다. 이것이 서피스보다, 때로는 엘리먼트
+  등록보다도 먼저 도착한다. Lynx가 UI 스레드(엘리먼트 생성)와 JS 스레드(첫 배치)를 따로 돌리기
+  때문이고, 잰 간격은 7ms였다.
+
+그래서 런타임 계약(`WebGPURuntime`)이 이 부분만 iOS와 다르다:
+
+| 호출 | 뜻 |
+|---|---|
+| `attachCanvas(identifier)` | 엘리먼트가 있다. 서피스는 아직 없어도 된다 |
+| `setCanvasSurface(identifier, surface, w, h)` | 서피스가 왔다. 이전 것을 교체하고 **JS가 한 설정을 다시 적용한다** |
+| `releaseCanvasSurface(identifier)` | 서피스가 곧 파괴된다. 돌아가기 전에 그 창의 사용을 끝낸다. 캔버스와 설정은 남는다 |
+| `detachCanvas(identifier)` | 엘리먼트가 사라졌다. 캔버스 · 서피스 · 설정을 다 지운다 |
+
+서피스가 없는 동안의 동작:
+
+- `configureCanvas`는 오류 없이 설정을 저장한다. 등록되지 않은 id여도 받아 둔다 — 위의 경합 때문이다.
+- `canvasInfo`는 0×0을 준다. shim은 0 크기를 캐시하지 않고 다시 묻는다.
+- `getCurrentTexture`는 검증 오류다. 문구에 id가 들어가므로 `canvas-id` 오타를 알아볼 수 있다.
+- **배치 응답의 `canvases`에는 싣지 않는다.** shim이 응답의 크기는 0이어도 캐시하기 때문이다.
+  0을 실으면 크기가 0일 때 프레임을 건너뛰는 씬이 서피스가 온 뒤에도 영영 그리지 않는다.
+
+엘리먼트는 이 호출들을 런타임에 직접 하지 않고 **호스트(`LynxWebGPUHost`)를 거친다.** 호스트가
+서피스나 크기가 바뀔 때마다 JS에 알리고(`webgpu:canvaschange`), 프레임 루프가 도는 동안의 리사이즈를
+프레임 경계까지 미룬다 (`docs/LYNX-INTEGRATION.md` §5 "캔버스 크기가 바뀔 때"). 서피스가 사라질 때도
+알리므로, 씬은 옛 크기로 계속 그리다 오류를 내는 대신 0×0을 읽고 프레임을 건너뛴다.
+
+`releaseCanvasSurface`는 **메인 스레드를 잠깐 막는다.** Dawn은 스왑체인을 지연 삭제하는데, 삭제가
+끝나기 전에 같은 창에 새 표면을 만들면 Vulkan이 "창이 사용 중"이라고 거부하고 Dawn이 그것을 장치
+손실로 올린다. 그래서 해제가 빈 제출을 하나 넣고 끝날 때까지 기다린다. 에뮬레이터에서 5~7ms였고
+상한은 2초다.
+
+### 2-4. 완료 콜백은 펌프에서만 실행한다
+
+바인딩은 모든 콜백을 "아무 때나 와도 된다"는 모드로 건다(iOS의 Dawn 백엔드는 펌프에서만 받는 모드다).
+그대로 두면 `mapAsync` 완료가 `buffer.unmap()`이나 `close()` 안에서 튀어나와, 엔진이 unmap을
+처리하는 도중에 재진입당한다.
+
+- 완료 콜백(`mapAsync` · 제출 완료 · 컴파일 정보)은 큐에 쌓았다가 `pumpEvents()`에서만 실행한다.
+- 오류 콜백(uncaptured · device-lost)은 즉시 받는다. 명령 단위 오류 귀속이 여기에 기대고 있다.
+- `reset()`과 `close()`는 큐에 남은 콜백을 버리지 않고 실패로 완결시킨다. JS의 `mapAsync` Promise가
+  영영 풀리지 않는 일을 막는다.
+
+### 2-5. 캔버스 포맷은 플랫폼마다 다르다
+
+Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어야 한다. 브라우저도 Android
+에서는 `getPreferredCanvasFormat()`이 `rgba8unorm`을 돌려준다.
+
+- 런타임은 `adapterInfo().preferredCanvasFormat`으로 자기 포맷을 보고한다.
+- shim의 `getPreferredCanvasFormat()`이 그 값을 돌려준다. **씬은 포맷을 직접 적지 말고 이 함수가 준
+  값을 쓴다** (`docs/JS-AUTHORING.md`).
+
+### 2-6. 그 밖의 차이
+
+- **와이어에서 온 정수는 전부 `Long`이다.** JS 숫자는 2^53까지 정확하고 Kotlin `Int`는 32비트다.
+  Dawn이 받는 32비트로 좁히는 일은 백엔드가 범위 검사와 함께 한다(`dawnU32` 계열). 벗어나면 조용히
+  잘리지 않고 검증 오류가 된다.
+- **캔버스 뷰는 `TextureView`다.** 뷰 계층 안에서 합성되므로 Lynx 엘리먼트와의 겹침 · 스크롤 · 투명이
+  iOS의 레이어 기반 캔버스처럼 맞는다. 대가는 프레임마다 GPU 복사 한 번이다. 런타임은 `Surface`만
+  받으므로 `SurfaceView`로 바꾸려면 엘리먼트만 고치면 된다.
+- **프레임 틱은 뷰가 화면에 없으면 보내지 않는다.** iOS는 디스플레이 링크가 앱과 함께 멈추지만
+  `Choreographer`는 그러지 않는다.
+- **오류 문구 속 숫자는 Swift 표기로 찍는다** (`nan` · `1e+20`). 같은 잘못된 값이 두 플랫폼에서 같은
+  문구로 읽히게 하려는 것이다.
+
+## 3. 앱에 붙이기
+
+### 3-1. 의존성
+
+```kotlin
+dependencies {
+    implementation(project(":LynxWebGPU"))
+
+    // Lynx는 **앱이 고른다.** 라이브러리는 Lynx를 컴파일에만 쓰고(compileOnly) 딸려 오지 않는다.
+    implementation("org.lynxsdk.lynx:lynx:4.2.0")
+    implementation("org.lynxsdk.lynx:lynx-jssdk:4.2.0")
+    implementation("org.lynxsdk.lynx:lynx-trace:4.2.0")
+    implementation("org.lynxsdk.lynx:primjs:4.2.1")
+}
+```
+
+Lynx를 `compileOnly`로 무는 이유는 iOS에서 패키지가 Lynx를 가져오지 않는 이유와 같다 — 버전과
+배포처를 앱이 정한다(`docs/LYNX-INTEGRATION.md` §1). 앱이 Lynx 의존성을 빠뜨리면 첫 브리지
+클래스에서 `NoClassDefFoundError`가 난다.
+
+**아직 Maven에 올리지 않았다.** 지금은 모듈을 소스로 포함해야 한다.
+
+### 3-2. 등록
+
+```kotlin
+// Application.onCreate — 프로세스당 한 번
+LynxEnv.inst().init(this, null, null, null, null)
+
+// 페이지를 띄울 때
+val runtime = LynxWebGPUContext()               // 실패하면 DawnBootstrapError — "이 기기에서는 쓸 수 없다"
+val host = LynxWebGPUHost(context, runtime)     // 런타임은 앱이 넣는다
+
+val builder = LynxViewBuilder()
+LynxWebGPU.register(builder, host)              // NativeModules.WebGPU + <webgpu-canvas>
+val lynxView = builder.build(context)
+host.attach(lynxView)                           // 프레임 이벤트에 필요하다
+
+// 페이지를 떠날 때 — 이 순서로
+host.detach()                                   // 프레임 루프를 멈추고 GPU 객체를 버린다
+lynxView.destroy()
+runtime.close()                                 // 장치를 닫는다
+```
+
+`Android/app`의 `DemoActivity`가 이 모양 그대로다.
+
+엘리먼트의 props · 이벤트 · UI 메서드는 iOS와 같다(`docs/LYNX-INTEGRATION.md` §5): `canvas-id`,
+`pixel-ratio`, `passthrough-touches`, `bindcanvasresize`, `getInfo()`.
+
+### 3-3. 구성 변경 — 회전과 폴더블
+
+Activity가 구성 변경을 직접 처리하면(`android:configChanges`) 페이지가 살아 있는 채로 캔버스 크기만
+바뀐다. 씬은 처음부터 다시 시작하지 않고 이어서 그린다. 데모의 `DemoActivity`는 이렇게 선언한다.
+
+```xml
+android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden"
+```
+
+폴더블을 접거나 펴면 `smallestScreenSize`가 바뀐다. 이것이 빠져 있으면 회전은 이어지는데 접을 때만
+Activity가 재생성되어 씬이 처음부터 다시 뜬다. 두 화면의 밀도가 다른 기기에서는 `density`도 바뀐다.
+
+선언하지 않아도 동작은 한다. Activity가 재생성될 때 `onDestroy`에서 런타임을 닫고 새 Activity가
+새 런타임을 만든다. 어느 쪽이든 번들은 `context.getSize()`를 매 프레임 읽어야 한다
+(`docs/JS-AUTHORING.md` §6).
+
+화면이 바뀔 때 무슨 일이 있었는지는 Logcat의 `LynxWebGPU/Canvas` 태그에 남는다 — 등록, 서피스
+연결·해제, 리사이즈(보류와 적용)가 크기와 함께 한 줄씩 찍힌다. Activity가 재생성됐다면
+`LynxWebGPU/Device`의 "WebGPU context started"가 다시 나온다.
+
+```zsh
+adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
+```
+
+## 4. 빌드와 테스트
+
+```zsh
+cd Android
+
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (205개)
+./gradlew :LynxWebGPUCore:test
+
+# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (19개)
+#   DawnConformanceTest   적합성 31검사 (iOS의 Metal · Dawn 런타임이 통과하는 것과 같은 검사)
+#   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 15개
+#   LynxWebGPUContextTest 런타임 수명 2개
+#   DawnSpikeTest         바인딩에 대한 전제(오류 콜백이 동기로 온다 등)를 재는 1개
+./gradlew :LynxWebGPU:connectedDebugAndroidTest
+adb logcat -d -s WebGPUConformance          # 검사별 결과
+
+# 데모 앱
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n org.lynxwebgpu.android.demo/.MainActivity                        # 씬 목록
+adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo wgsl         # 바로 진입
+adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo bundle --ez altMode true
+adb exec-out screencap -p > shot.png
+```
+
+- 데모 앱은 번들을 복사하지 않고 `iOS/Projects/WebGPUDemo/Resources`를 assets로 읽는다. 번들을 다시
+  만들면(`cd Demo && npm run sync`) 앱만 다시 빌드하면 된다.
+- 런타임 로그는 Logcat에 `LynxWebGPU/<분류>` 태그로 나온다 (`adb logcat | grep LynxWebGPU/`).
+- **계측 테스트를 동시에 둘 돌리지 않는다.** 같은 테스트 패키지를 설치하므로 서로의 APK를 지운다.
+- 도구 버전: Gradle 9.5.0 · AGP 9.3.3 · Kotlin 2.2.10 · compileSdk 37 · minSdk 30 ·
+  `androidx.webgpu` 1.0.0-alpha06 · Lynx 4.2.0. Gradle 데몬은 JDK 25를 쓴다(없으면 내려받는다).
+
+### 검증된 범위
+
+에뮬레이터(API 35, arm64, 16KB 페이지) 하나에서 쟀다. 이 에뮬레이터의 Vulkan은 **소프트웨어
+래스터라이저(llvmpipe)**라서 정확성은 볼 수 있어도 성능은 볼 수 없다.
+
+| 검증 | 결과 |
+|---|---|
+| Core 단위 테스트 | 205개 통과 |
+| 적합성 스위트 | 31/31 통과 |
+| 데모 씬 25개 | 21개 정상 · `msl`은 계약대로 거부 · 3개는 §5-2 |
+| 회전 · 폴더블 전환 | 폴더블 에뮬레이터(Pixel Fold 구성, 디스플레이 둘)에서 `cube` · `stencil` · `query` 씬으로 접기·펴기·회전·화면이 꺼진 채 전환을 반복 — 검증 오류 없이 이어서 그린다 |
+
+**실기기에서는 아직 한 번도 돌리지 않았다.** 실제 GPU 드라이버, 60fps 성능, 투명 캔버스의 합성은
+확인하지 못했다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다. 실기기 폴더블에서 "화면을 전환하면
+캔버스가 비어 보인다"는 보고가 있었는데, 에뮬레이터에서는 같은 증상이 재현되지 않았다. 그때 찾아
+고친 것은 크기 변화를 씬이 늦게 따라가던 문제(§3-3)이고, 보고된 증상의 원인이 그것인지는 실기기
+로그로 확인해야 한다.
+
+## 5. 알려진 한계
+
+### 5-1. 타협한 자리
+
+한계 때문에 택한 길이다. 각 자리의 코드 주석에 같은 내용이 있다.
+
+| 자리 | 지금 | 근본 해결 |
+|---|---|---|
+| 캔버스 `alphaMode` | 표면이 지원한다고 보고한 모드가 아니면 `Auto`로 넘긴다. Android 표면은 흔히 `Inherit`만 보고하는데, 지원하지 않는 모드로 configure하면 Dawn이 거부하고 캔버스가 통째로 안 나온다. 적용된 모드는 `DawnWindowCanvas.appliedAlphaMode`에 남는다 | 요청한 모드에 맞춰 `TextureView.isOpaque`를 정하도록 브리지에 연결한다 (아직 없다 — 캔버스는 항상 불투명으로 합성된다) |
+| `colorSpace` · `toneMapping` | 적용하지 않고 `unsupported`를 한 번 낸다. 캔버스는 계속 그려진다 | 바인딩에서 색 관리는 표면 **생성** 옵션이다. configure 때 같은 창 위에 표면을 다시 만든다 |
+| 네이티브 창 참조 | 표면을 만들 때마다 `ANativeWindow` 참조가 하나 샌다. 바인딩에 `ANativeWindow_release`에 해당하는 것이 없다 | 자체 JNI 함수 하나를 더한다 (모듈에 NDK 빌드가 생긴다) |
+| `language: "msl"` | `unsupported`로 거부한다 | 없다. Metal 전용 op이고, 거부하는 것이 계약이다 (`docs/COMMAND-STREAM.md` §4-1) |
+| 크기가 4의 배수가 아닌 버퍼의 끝 바이트 | `readBuffer`가 끝 `size % 4`바이트를 필요로 하면 validation 오류로 거부한다(나머지 범위는 읽힌다). Dawn은 버퍼 간 복사와 매핑을 4바이트 단위로만 한다 — 브라우저도 못 읽는다. iOS의 Dawn 런타임도 같고, Metal 런타임만 읽는다 | Dawn 버퍼를 4의 배수로 올려 만든다. 그 버퍼에서는 Dawn의 범위 검증이 최대 3바이트 느슨해지므로 와이어 크기 기준 검사를 백엔드에 다시 넣어야 한다 |
+| `importSharedTexture` | `unsupported`로 거부한다 | 구현한다. 그 전까지는 `createImageBitmap` + `copyExternalImageToTexture`를 쓴다 |
+
+### 5-2. 에뮬레이터와 Lynx 쪽 문제
+
+- **압축 텍스처(ASTC · BC · ETC2)를 만들면 장치를 잃는다.** 에뮬레이터의 어댑터가 세 기능을 다
+  지원한다고 광고하는데, 텍스처를 만들면 드라이버가 실패하고 Dawn이 그것을 장치 손실로 올린다. 그 뒤
+  모든 호출이 실패한다. `images` · `three` 씬이 여기 걸린다. 에뮬레이터의 한계로 보이지만 실기기로
+  확인하지 못했다.
+- **`threelab` 씬은 JS 엔진 안에서 죽는다.** 원인은 PrimJS(`libquick.so`)의 WeakMap 파이널라이저
+  (`js_map_finalizer`)다. WeakMap이 해제될 때 앞 레코드의 값이 다음 레코드 키의 마지막 참조이면,
+  그 값을 놓는 순간 키가 죽으면서 다음 레코드까지 해제된다. 순회는 이미 해제된 레코드로 넘어가
+  널 포인터를 읽는다(use-after-free). 아래 스크립트가 같은 자리에서 죽는다.
+
+  ```js
+  var wm = new WeakMap(); var k1 = {};
+  (function () { var k2 = {}; wm.set(k1, k2); wm.set(k2, 1) })();
+  wm = null;   // k1이 살아 있는 채로 맵이 죽는다
+  ```
+
+  three.js에서는 컴퓨트용 NodeBuilder의 노드 캐시(`NodeCache.nodesData`)가 이 순서를 만든다.
+  에뮬레이터만의 문제가 아니다. 실기기에서도 같은 스크립트가 죽는다. iOS(Lynx 4.0.0)의 PrimJS에도
+  같은 버그가 있고, 같은 번들이 거기서 도는 것은 그 순서를 밟지 않아서일 뿐이다. upstream은
+  `develop`의 `724bae9`(2026-11-25)까지 고치지 않았다. 레코드의 약한 참조를 먼저 전부 끊은 뒤에
+  값을 놓도록 고친 4.2.1 빌드에서는 씬 전체가 그려진다(10/10). 그 빌드를 앱에 싣는 방법은 아직
+  정하지 않았다.
+
+## 6. op을 더할 때
+
+`.claude/skills/webgpu-command/SKILL.md`의 순서에 Android 쪽 네 곳이 더해진다. 컴파일러가 누락을
+잡아 주는 것은 iOS와 같다 — sealed 계층에 케이스를 더하면 엔진의 `when`이 깨지고, 인터페이스에
+동사를 더하면 백엔드 둘(Dawn, 테스트용 가짜)이 깨진다.
+
+1. `LynxWebGPUCore/…/WGPUCommands.kt` — 디코딩 클래스. **키 철자는 Swift에서 복사한다.**
+2. `WGPUCommand.kt` — 케이스 + 디코더 분기 + `opName`. `WGPUCommandDecodeTests`의 픽스처도 한 줄.
+3. `WGPUBackendEngine.kt` — `dispatch`에 케이스. 필요하면 `WGPUBackend.kt`에 동사.
+4. `LynxWebGPU/…/dawn/DawnBackend.kt`와 테스트의 `FakeBackend.kt` — 동사 구현.
