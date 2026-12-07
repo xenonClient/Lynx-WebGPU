@@ -247,8 +247,23 @@ adb exec-out screencap -p > shot.png
   지원한다고 광고하는데, 텍스처를 만들면 드라이버가 실패하고 Dawn이 그것을 장치 손실로 올린다. 그 뒤
   모든 호출이 실패한다. `images` · `three` 씬이 여기 걸린다. 에뮬레이터의 한계로 보이지만 실기기로
   확인하지 못했다.
-- **`threelab` 씬은 JS 엔진 안에서 죽는다.** PrimJS(`libquick.so`)의 널 포인터 역참조이고, 스택에
-  이 라이브러리의 네이티브 코드가 없다. iOS(Lynx 4.0.0)에서는 도는 번들이다.
+- **`threelab` 씬은 JS 엔진 안에서 죽는다.** 원인은 PrimJS(`libquick.so`)의 WeakMap 파이널라이저
+  (`js_map_finalizer`)다. WeakMap이 해제될 때 앞 레코드의 값이 다음 레코드 키의 마지막 참조이면,
+  그 값을 놓는 순간 키가 죽으면서 다음 레코드까지 해제된다. 순회는 이미 해제된 레코드로 넘어가
+  널 포인터를 읽는다(use-after-free). 아래 스크립트가 같은 자리에서 죽는다.
+
+  ```js
+  var wm = new WeakMap(); var k1 = {};
+  (function () { var k2 = {}; wm.set(k1, k2); wm.set(k2, 1) })();
+  wm = null;   // k1이 살아 있는 채로 맵이 죽는다
+  ```
+
+  three.js에서는 컴퓨트용 NodeBuilder의 노드 캐시(`NodeCache.nodesData`)가 이 순서를 만든다.
+  에뮬레이터만의 문제가 아니다. 실기기에서도 같은 스크립트가 죽는다. iOS(Lynx 4.0.0)의 PrimJS에도
+  같은 버그가 있고, 같은 번들이 거기서 도는 것은 그 순서를 밟지 않아서일 뿐이다. upstream은
+  `develop`의 `724bae9`(2026-11-25)까지 고치지 않았다. 레코드의 약한 참조를 먼저 전부 끊은 뒤에
+  값을 놓도록 고친 4.2.1 빌드에서는 씬 전체가 그려진다(10/10). 그 빌드를 앱에 싣는 방법은 아직
+  정하지 않았다.
 
 ## 6. op을 더할 때
 
