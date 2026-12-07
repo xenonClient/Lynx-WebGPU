@@ -494,6 +494,15 @@ function ThreeLabScene() {
         // throw, so the error collector never catches it and the loop simply stops.
         // It is caught once and lifted to the HUD.
         try {
+          // Native sizes the canvas, not the page — follow it (see the `three` scene).
+          const current = context.getSize()
+          if (current.width === 0 || current.height === 0) return   // no surface right now
+          if (current.width !== size.width || current.height !== size.height) {
+            size = current
+            renderer.setSize(size.width, size.height, false)
+            camera.aspect = size.width / size.height
+            camera.updateProjectionMatrix()
+          }
           seedTime.value = elapsed / 1000
           renderer.compute(stepCompute)
           hero.rotation.x = elapsed / 2600

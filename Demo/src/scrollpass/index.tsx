@@ -107,15 +107,11 @@ function ScrollPassScene() {
 
       const uniforms = new Float32Array(4)
       let time = 0
-      let size = context.getSize()
-      let sizeCheck = 0
 
       stop = startFrameLoop(({ delta }: { delta: number }) => {
         if (disposed) return
-        if (++sizeCheck >= 30) {
-          sizeCheck = 0
-          size = context.getSize()
-        }
+        // A cache read, so every frame — a resize must reach this frame, not one thirty frames on.
+        const size = context.getSize()
         if (size.width === 0 || size.height === 0) return
 
         time += delta / 1000

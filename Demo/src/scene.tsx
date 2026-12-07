@@ -70,20 +70,17 @@ export function DemoScene(props: {
       const render = await props.setup({ device, context, format, report: setNote, pointer })
       if (disposed) return
 
-      // Asking for the canvas size every frame adds bridge crossings — it is read once and cached.
-      let size = context.getSize()
-      let sizeCheck = 0
       let frames = 0
       let elapsed = 0
 
       stop = startFrameLoop(({ delta }: { delta: number }) => {
         if (disposed) return
 
-        // Handling rotation and resize: checked only once every 30 frames.
-        if (++sizeCheck >= 30) {
-          sizeCheck = 0
-          size = context.getSize()
-        }
+        // Read **every frame**: it is a cache read, not a bridge crossing, and it is how a rotation or a
+        // move to another display reaches the scene. Keeping an old answer builds the frame for a size
+        // the canvas no longer has — a depth texture that does not match, a render pass refused.
+        // 0×0 means there is no surface to draw on right now (before layout, or the app is off screen).
+        const size = context.getSize()
         if (size.width === 0 || size.height === 0) return
 
         render({ delta, width: size.width, height: size.height })

@@ -317,17 +317,13 @@ function HoloCardScene() {
 
       const tilt: Tilt = { x: 0, y: 0, velocityX: 0, velocityY: 0 }
       let time = 0
-      let size = context.getSize()
-      let sizeCheck = 0
       let frames = 0
       let accumulated = 0
 
       stop = startFrameLoop(({ delta }: { delta: number }) => {
         if (disposed) return
-        if (++sizeCheck >= 30) {
-          sizeCheck = 0
-          size = context.getSize()
-        }
+        // A cache read, so every frame — a resize must reach this frame, not one thirty frames on.
+        const size = context.getSize()
         if (size.width === 0 || size.height === 0) return
 
         const step = Math.min(delta, 33) / 1000

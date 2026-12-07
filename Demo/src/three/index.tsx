@@ -675,6 +675,17 @@ function ThreeScene() {
       let frames = 0
       let elapsedStart: number | null = null
       renderer.setAnimationLoop((time: number) => {
+        // On the web the page sets `canvas.width`/`height` and three follows `setSize`. Here native sizes
+        // the canvas (a rotation, a move to another display), so the loop carries that over itself —
+        // otherwise three keeps a depth buffer of the old size and every pass after the change is refused.
+        const current = context.getSize()
+        if (current.width === 0 || current.height === 0) return   // no surface right now
+        if (current.width !== size.width || current.height !== size.height) {
+          size = current
+          renderer.setSize(size.width, size.height, false)
+          spin.camera.aspect = size.width / size.height
+          spin.camera.updateProjectionMatrix()
+        }
         spin.mesh.rotation.x = time / 1400
         spin.mesh.rotation.y = time / 900
         renderer.render(spin.scene, spin.camera)
