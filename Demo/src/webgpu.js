@@ -456,7 +456,8 @@ const CANVAS_CHANGE_EVENT = 'webgpu:canvaschange';
  *
  * The size itself is not in the event: it is read back through `canvasInfo`, the same measurement a batch
  * result reports, so the two can never disagree. That is one synchronous query per change — and native
- * answers it **after the batches already queued**, so it waits for the frames still in flight.
+ * answers it **at once, not in queue order**: the size is the surface's, which no batch changes, and the
+ * host has already applied the resize before it sends this event.
  *
  * @param {{canvas?: string} | undefined} event
  * @returns {void}
