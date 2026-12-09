@@ -158,9 +158,12 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 
 ### 3-1. 의존성
 
+라이브러리는 Maven Central에 있다. `mavenCentral()`과 `google()`만 있으면 받을 수 있다
+(`google()`은 `androidx.webgpu` 때문에 필요하다).
+
 ```kotlin
 dependencies {
-    implementation(project(":LynxWebGPU"))
+    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc1")
 
     // Lynx는 **앱이 고른다.** 라이브러리는 Lynx를 컴파일에만 쓰고(compileOnly) 딸려 오지 않는다.
     implementation("org.lynxsdk.lynx:lynx:4.2.0")
@@ -174,7 +177,15 @@ Lynx를 `compileOnly`로 무는 이유는 iOS에서 패키지가 Lynx를 가져�
 배포처를 앱이 정한다(`docs/LYNX-INTEGRATION.md` §1). 앱이 Lynx 의존성을 빠뜨리면 첫 브리지
 클래스에서 `NoClassDefFoundError`가 난다.
 
-**아직 Maven에 올리지 않았다.** 지금은 모듈을 소스로 포함해야 한다.
+아티팩트는 셋이다. 앱이 직접 적는 것은 `lynx-webgpu` 하나다.
+
+| 좌표 (`social.xenon.oss.lynx-webgpu.android:…`) | 내용 | 모듈 |
+|---|---|---|
+| `lynx-webgpu` (AAR) | Dawn 런타임과 Lynx 브리지 | `LynxWebGPU` |
+| `core` (JAR) | 커맨드 스트림 계약. `lynx-webgpu`가 `api`로 물어서 함께 받는다 | `LynxWebGPUCore` |
+| `conformance` (JAR) | 적합성 스위트. 저장소 밖 백엔드가 같은 31검사를 돌릴 때 쓴다 | `LynxWebGPUConformance` |
+
+버전은 iOS(SPM)와 같은 git 태그를 쓴다. 배포 절차는 §7에 있다.
 
 ### 3-2. 등록
 
@@ -336,3 +347,62 @@ adb exec-out screencap -p > shot.png
 2. `WGPUCommand.kt` — 케이스 + 디코더 분기 + `opName`. `WGPUCommandDecodeTests`의 픽스처도 한 줄.
 3. `WGPUBackendEngine.kt` — `dispatch`에 케이스. 필요하면 `WGPUBackend.kt`에 동사.
 4. `LynxWebGPU/…/dawn/DawnBackend.kt`와 테스트의 `FakeBackend.kt` — 동사 구현.
+
+## 7. Maven Central 배포
+
+태그를 push하면 GitHub Actions(`.github/workflows/android-publish.yml`)가 세 아티팩트를 올린다.
+버전은 태그 이름 그대로다. iOS의 SPM 버전과 같은 번호로 나간다. 설정은 vanniktech
+`gradle-maven-publish-plugin`이 맡고, 공통 POM 정보는 `Android/gradle.properties`에,
+artifactId는 모듈마다의 `gradle.properties`에 있다.
+
+**업로드는 VALIDATED에서 멈춘다** (`mavenCentralAutomaticPublishing=false`). Central에 공개된 버전은
+지울 수도, 덮어쓸 수도 없다. 그래서 마지막 공개 단계는 사람이 한다. 워크플로가 끝나면
+[Central Portal](https://central.sonatype.com/publishing/deployments)의 Deployments에서 내용을
+확인하고 **Publish**를 누른다. 잘못 올렸으면 같은 화면에서 **Drop**하면 된다.
+
+### 7-1. 처음 한 번 준비할 것
+
+1. **네임스페이스 인증.** Central Portal에서 `social.xenon`(또는 `social.xenon.oss`)을 등록하고,
+   안내하는 TXT 레코드를 `xenon.social` 도메인에 넣는다. 상위 네임스페이스를 인증하면 그 아래
+   그룹(`social.xenon.oss.lynx-webgpu.android`)은 따로 인증하지 않아도 된다.
+2. **Portal 사용자 토큰.** Portal의 Account → Generate User Token에서 만든다. 로그인 비밀번호가 아니다.
+3. **서명 키.** GPG 키를 만들고 공개 키를 키 서버에 올린다. Central은 서명을 키 서버에서 찾아 검증한다.
+
+   ```zsh
+   gpg --quick-gen-key "Lynx-WebGPU Release <이메일>" ed25519 sign 3y
+   gpg --keyserver keys.openpgp.org --send-keys <키 ID>
+   gpg --armor --export-secret-keys <키 ID>   # → SIGNING_KEY 시크릿
+   ```
+
+4. **저장소 시크릿.** `xenonClient/Lynx-WebGPU`의 Settings → Secrets and variables → Actions에 넣는다.
+
+   | 시크릿 | 값 |
+   |---|---|
+   | `MAVEN_CENTRAL_USERNAME` | Portal 사용자 토큰의 username |
+   | `MAVEN_CENTRAL_PASSWORD` | Portal 사용자 토큰의 password |
+   | `SIGNING_KEY` | ASCII armor로 내보낸 비밀 키 전체 |
+   | `SIGNING_KEY_PASSWORD` | 그 키의 암호 |
+
+### 7-2. 배포 전에 로컬에서 확인하기
+
+Central에 올리기 전에 scratch 저장소로 똑같이 뽑아 볼 수 있다. 서명은 끈다.
+
+```zsh
+cd Android && ./gradlew publishToMavenLocal -Dmaven.repo.local=$PWD/../.tmp/m2 \
+  -PVERSION_NAME=0.8.0-rc2 -PsignAllPublications=false
+```
+
+POM에 `org.lynxsdk.lynx`가 없는지 꼭 본다. Lynx는 `compileOnly`라 실리면 안 된다(§3-1).
+
+### 7-3. 태그는 한 번만 push한다
+
+워크플로는 태그 push마다 돈다. 이미 올린 버전의 태그를 옮겨 다시 push하면 같은 버전을 또
+올린다. 앞의 것을 이미 Publish했으면 Central이 거부하고, 아직 안 했으면 같은 버전의 배포가 Portal에
+둘 쌓인다. 태그를 옮기는 작업(문서 갱신 커밋 뒤로 `git tag -f`)은 push
+**전에** 끝낸다. 올린 뒤에 고칠 것이 생기면 새 버전(`-rc3` 등)으로 다시 낸다.
+
+### 7-4. 무엇을 검증하고 올리는가
+
+워크플로는 올리기 전에 호스트 JVM 테스트만 돌린다(`:LynxWebGPUCore:test`,
+`:LynxWebGPU:testDebugUnitTest`). 에뮬레이터가 필요한 계측 테스트(적합성 31검사 포함)는 CI에서
+돌지 않는다. 태그를 찍기 전에 §4의 `connectedDebugAndroidTest`를 직접 돌린다.

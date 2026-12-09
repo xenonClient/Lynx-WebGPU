@@ -199,11 +199,18 @@ docs/                   — ARCHITECTURE / WEBGPU-API / WGSL / LYNX-INTEGRATION 
 git tag -a 0.2.0 -m "0.2.0 — 요약"
 ```
 
-태그를 만들면 **PostToolUse 훅이 `README.md`와 `docs/LYNX-INTEGRATION.md`의 SPM 버전 표기를
-최신 태그로 맞춘다** (`.claude/hooks/sync-readme-version.sh`). 손으로 돌려도 되고, 멱등이다.
+태그를 만들면 **PostToolUse 훅이 README와 `docs/LYNX-INTEGRATION.md`·`docs/ANDROID.md`의 버전 표기를
+최신 태그로 맞춘다** (`.claude/hooks/sync-readme-version.sh`). SPM `from:`은 정식 태그만,
+Android Maven 좌표는 rc를 포함한 최신 태그를 따른다. 손으로 돌려도 되고, 멱등이다.
 훅은 `.claude/settings.json`에 `if: "Bash(git tag *)"` 필터로 걸려 있어 태그 명령에만 붙는다.
 
 태그를 문서 갱신 커밋 **뒤에** 옮기는 것을 잊지 말 것 (`git tag -f <버전> HEAD`).
+
+**태그를 push하면 Android가 Maven Central에 올라간다** (`.github/workflows/android-publish.yml` →
+`social.xenon.oss.lynx-webgpu.android:{lynx-webgpu,core,conformance}:<태그>`). 업로드는 VALIDATED에서
+멈추고, Central Portal에서 사람이 Publish를 눌러야 공개된다 — 공개된 버전은 지울 수도 덮어쓸 수도 없다.
+그래서 **태그 옮기기는 push 전에 끝낸다.** push한 뒤에 고칠 것이 생기면 새 버전으로 낸다.
+에뮬레이터 계측 테스트는 CI에서 돌지 않으니 태그 전에 직접 돌린다. 절차·시크릿: `docs/ANDROID.md` §7.
 
 ## 회귀 테스트
 

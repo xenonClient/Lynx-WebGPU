@@ -8,6 +8,7 @@ It maps the [W3C WebGPU](https://www.w3.org/TR/webgpu/) object model and [WGSL](
 **There is an Android implementation too** (`Android/` — Kotlin, on [Dawn](https://github.com/google/dawn)).
 The same bundle runs unchanged. It has only been verified on an emulator so far —
 [docs/ANDROID.md](docs/ANDROID.md) (Korean).
+It is on Maven Central: `implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc1")`
 
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
