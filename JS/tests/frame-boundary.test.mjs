@@ -266,9 +266,7 @@ test('getCurrentTexture before configuration is an InvalidStateError', withFrame
 
 test('a canvas size change expires it', withFrames(async (emitter) => {
   // Pointing at a drawable whose size changed with the old texture makes the next pass draw at the wrong size.
-  let size = { width: 300, height: 150 };
-  const state = installNativeMock();
-  state.executeResult = () => ({ ok: true, canvases: { main: size } });
+  installNativeMock();
   const device = await makeDevice();
   const context = gpu.getCanvasContext('main');
   context.configure({ device, format: 'bgra8unorm' });
@@ -277,8 +275,8 @@ test('a canvas size change expires it', withFrames(async (emitter) => {
   let second;
   oneTick(emitter, () => {
     first = context.getCurrentTexture();
-    size = { width: 400, height: 200 };   // the size changes in the next submission response
-    device.queue.submit([]);
+    // A batch result reporting the canvas at another size — it can land at any point, a tick included.
+    emitter.emit('webgpu:batchresult', { batch: 0, canvases: { main: { width: 400, height: 200 } } });
     second = context.getCurrentTexture();
   });
 

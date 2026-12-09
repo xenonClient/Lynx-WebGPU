@@ -166,3 +166,115 @@ test('onSubmittedWorkDone sends a batch even with nothing pending', async () => 
   assert.equal(state.executeCalls.length, before + 1, 'an empty batch carries the question');
   assert.deepEqual(state.executeCalls[before].commands, []);
 });
+
+// --- One bridge crossing per frame tick ---------------------------------------------------------
+
+/** Runs `frame` as one frame tick through the native ticker's event. */
+async function inOneTick(frame) {
+  const { startFrameLoop } = await import('../webgpu.js');
+  const stop = startFrameLoop(frame);
+  try {
+    emitGlobalEvent('webgpu:frame', { timestamp: 0, delta: 16 });
+  } finally {
+    stop();
+  }
+}
+
+test('the batches of one frame tick cross the bridge in one call, still as separate batches in order', async () => {
+  const state = installNativeMock();
+  const device = await makeDevice();
+  device.queue.submit([]);
+  state.bridgeCalls.length = 0;
+  const before = state.executeCalls.length;
+
+  await inOneTick(() => {
+    for (let pass = 0; pass < 3; pass += 1) {
+      device.createBuffer({ size: 16 + pass, usage: 0x40 });
+      device.queue.submit([]);
+      assert.equal(state.bridgeCalls.length, 0, 'nothing crosses before the tick ends');
+    }
+  });
+
+  // Three submissions and the tick's closing present — four batches, one crossing.
+  assert.deepEqual(state.bridgeCalls, [4], 'one crossing carried the whole frame');
+  const frame = state.executeCalls.slice(before);
+  assert.deepEqual(frame.slice(0, 3).map((call) => call.commands[0].size), [16, 17, 18], 'in the order they were recorded');
+  assert.deepEqual(frame.slice(0, 3).map((call) => call.present), [false, false, false]);
+  assert.deepEqual(frame[3].commands, []);
+  assert.equal(frame[3].present, true, 'the present is the last batch of the frame');
+});
+
+test('outside a frame tick every batch crosses at once', async () => {
+  const state = installNativeMock();
+  const device = await makeDevice();
+  state.bridgeCalls.length = 0;
+
+  device.createBuffer({ size: 16, usage: 0x40 });
+  device.queue.submit([]);
+  assert.deepEqual(state.bridgeCalls, [1]);
+  device.createBuffer({ size: 16, usage: 0x40 });
+  device.queue.submit([]);
+  assert.deepEqual(state.bridgeCalls, [1, 1]);
+});
+
+test('a batch something waits on is not held to the tick end, and takes the earlier ones along', async () => {
+  const state = installNativeMock({ executeResult: (payload) => (payload.reply ? { ok: true, errorScopes: [null] } : { ok: true }) });
+  const device = await makeDevice();
+  state.bridgeCalls.length = 0;
+  let scope;
+
+  await inOneTick(() => {
+    device.createBuffer({ size: 16, usage: 0x40 });
+    device.queue.submit([]);
+    device.pushErrorScope('validation');
+    scope = device.popErrorScope();
+    assert.deepEqual(state.bridgeCalls, [2], 'the earlier batch went with it — order is kept');
+  });
+
+  assert.equal(await scope, null);
+});
+
+test('a read inside a tick sends what was gathered before it asks to read', async () => {
+  const state = installNativeMock({ readBufferResult: { ok: true, data: new ArrayBuffer(16) } });
+  const device = await makeDevice();
+  const buffer = device.createBuffer({ size: 16, usage: 0x1 | 0x8 });
+  device.queue.submit([]);
+  state.bridgeCalls.length = 0;
+  const batchesBefore = state.executeCalls.length;
+  let pending;
+
+  await inOneTick(() => {
+    device.createBuffer({ size: 32, usage: 0x40 });
+    device.queue.submit([]);
+    pending = buffer.mapAsync(0x1);
+    assert.ok(state.executeCalls.length > batchesBefore, 'the gathered batch is in the queue ahead of the read');
+    assert.equal(state.readBufferCalls.length, 1);
+  });
+
+  await pending;
+});
+
+test('a failing bridge call settles everything its batches owed', async () => {
+  installNativeMock();
+  const device = await makeDevice();
+  /** @type {string[]} */
+  const reported = [];
+  device.addEventListener('uncapturederror', (event) => reported.push(event.error.message));
+  globalThis.NativeModules.WebGPU.executeAsync = () => {
+    throw new Error('bridge down');
+  };
+  let done = false;
+
+  await inOneTick(() => {
+    device.createBuffer({ size: 16, usage: 0x40 });
+    device.queue.submit([]);
+    device.createBuffer({ size: 16, usage: 0x40 });
+    device.queue.submit([]);
+  });
+  device.queue.onSubmittedWorkDone().then(() => { done = true; });
+  await settle();
+
+  assert.equal(done, true, 'a Promise must not be left pending');
+  assert.ok(reported.length >= 1 && reported.length <= 2, `one report per failed call (got ${reported.length})`);
+  assert.match(reported[0], /bridge down/);
+});

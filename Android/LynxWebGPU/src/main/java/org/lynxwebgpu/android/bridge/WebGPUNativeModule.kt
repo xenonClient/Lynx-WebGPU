@@ -40,19 +40,20 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     // --- Command execution -------------------------------------------------------------------
 
     /**
-     * Queues one batch of the command stream and **returns at once, with nothing**.
+     * Queues batches of the command stream and **returns at once, with nothing**.
      *
-     * What the batch has to report comes back in the `webgpu:batchresult` global event
-     * (`LynxWebGPUHost.reportBatch`) — only when there is something to report.
+     * One call carries every batch of a frame tick; they run in array order, each on its own. What a
+     * batch has to report comes back in the `webgpu:batchresult` global event
+     * (`LynxWebGPUHost.reportBatch`) — one event per batch, only when there is something to report.
      *
      * **It returns nothing on purpose**, rather than a status. Lynx converts a declared `WritableMap`
      * return value without a null check (returning `null` aborts the process in
      * `JavaOnlyMap.getKeys()`), and a returned map is converted to a JS value on the JS thread — the
      * cost this method exists to take off it.
      *
-     * @param payload `{"commands": [{op: …}, …], "present": Boolean, "batch": Int, "recorder": Int,
-     *   "reply": Boolean}` — `batch` and `recorder` come back as the event's tags, `reply` asks for
-     *   the event even when the batch has nothing to report.
+     * @param payload `{"batches": [{"commands": [{op: …}, …], "present": Boolean, "batch": Int,
+     *   "recorder": Int, "reply": Boolean}, …]}` — `batch` and `recorder` come back as the event's
+     *   tags, `reply` asks for the event even when the batch has nothing to report.
      */
     @LynxMethod
     fun executeAsync(payload: ReadableMap?) {

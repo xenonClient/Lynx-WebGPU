@@ -57,9 +57,9 @@ test('the ack leaves after the present', withFrames(async (emitter) => {
   const sequence = [];
   const module = globalThis.NativeModules.WebGPU;
   const executeAsync = module.executeAsync.bind(module);
-  module.executeAsync = (payload) => {
-    sequence.push(payload.present === false ? 'execute' : 'present');
-    return executeAsync(payload);
+  module.executeAsync = (request) => {
+    for (const payload of request.batches) sequence.push(payload.present === false ? 'execute' : 'present');
+    return executeAsync(request);
   };
   const frameHandled = module.frameHandled.bind(module);
   module.frameHandled = () => {

@@ -207,18 +207,29 @@ public final class LynxWebGPUHost: NSObject {
         gpuQueue.sync(execute: task)
     }
 
-    /// Queues one batch (`NativeModules.WebGPU.executeAsync`).
+    /// Queues the batches of one bridge call (`NativeModules.WebGPU.executeAsync`) — as **one task**,
+    /// run in array order. The shim sends a whole frame tick's batches in one call, so the GPU queue is
+    /// woken once a frame rather than once a batch; each batch is still executed and reported on its
+    /// own, exactly as if it had crossed alone.
     ///
-    /// The payload is **detached on the calling (JS) thread** before the hand-over: the dictionary
+    /// The request is **detached on the calling (JS) thread** before the hand-over: the dictionary
     /// Lynx passed is a window onto objects it owns and may reuse once this call returns, bytes
     /// included (`WGPUPayload.detach`).
-    func executeQueued(_ payload: [String: Any]) {
-        let owned = WGPUPayload.detach(payload)
+    func executeQueued(_ request: [String: Any]) {
+        let owned = WGPUPayload.detach(request)
+        guard let batches = owned["batches"] as? [Any] else {
+            // No batch means no batch number to answer under — the log is the only channel.
+            WGPULog.bridge.error("NativeModules.WebGPU.executeAsync: `batches` (an array of batches) is required")
+            return
+        }
         let runtime = self.runtime
         gpuQueue.async { [weak self] in
-            // The batch runs even if the host is gone by now — its `destroy` commands still count.
-            let result = runtime.execute(owned)
-            self?.reportBatch(payload: owned, result: result)
+            for entry in batches {
+                guard let batch = entry as? [String: Any] else { continue }
+                // The batch runs even if the host is gone by now — its `destroy` commands still count.
+                let result = runtime.execute(batch)
+                self?.reportBatch(payload: batch, result: result)
+            }
         }
     }
 

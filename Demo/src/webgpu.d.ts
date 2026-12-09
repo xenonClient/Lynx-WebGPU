@@ -273,6 +273,9 @@ declare class Recorder {
      * changed canvas size arrive later through `handleBatchResult`. Batches run in the order they were
      * queued, so everything recorded before this call takes effect before everything recorded after it.
      *
+     * **Inside a frame tick the batch does not cross the bridge here** — it is gathered and the tick's end
+     * hands the frame's batches over in one call (`gatheredBatches`).
+     *
      * `present: false` marks **an internal mid-frame submission** (a batch flushed early so `popErrorScope`
      * or `mapAsync` can get a result). Native commits the batch but defers the drawable present and the
      * swapchain handle expiry until a real frame submission (`queue.submit`) — otherwise an acquired canvas

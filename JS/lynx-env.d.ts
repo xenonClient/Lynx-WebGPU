@@ -21,6 +21,22 @@ interface WGPUErrorPayload {
   line?: number;
 }
 
+/** One batch as `executeAsync` takes it — the runtime's `{commands, present}` plus the tags of its result. */
+interface WGPUBatchRequest {
+  commands: Record<string, any>[];
+  /** `false` = an internal mid-frame submission — it defers the drawable present and handle expiry. */
+  present?: boolean;
+  /** The batch number the result event carries back. */
+  batch: number;
+  /** The number of the recorder (device) that recorded it. */
+  recorder: number;
+  /**
+   * `true` asks for the result event even when the batch has nothing to report (the shim sets it when the
+   * batch pops an error scope or `onSubmittedWorkDone()` waits on it, so the waiting Promise always settles).
+   */
+  reply?: boolean;
+}
+
 /**
  * The payload of the `webgpu:batchresult` global event — what one queued batch had to report.
  *
@@ -136,21 +152,15 @@ interface WGPUSharedTextureResult {
 /** `NativeModules.WebGPU` — the entrance to the command stream. */
 interface WebGPUNativeModule {
   /**
-   * Queues one batch on the host's GPU thread and **returns nothing** — the JS thread does not wait for it.
-   * Batches run in the order they were queued. What a batch has to report comes back in the
-   * `webgpu:batchresult` global event (`WGPUBatchResultEvent`), tagged with `batch` and `recorder`.
+   * Queues batches on the host's GPU thread and **returns nothing** — the JS thread does not wait for them.
+   * Batches run in the order they were queued (within one call: in array order). What a batch has to report
+   * comes back in the `webgpu:batchresult` global event (`WGPUBatchResultEvent`), one event per batch,
+   * tagged with its `batch` and `recorder`.
    *
-   * `present: false` = an internal mid-frame submission — it defers the drawable present and handle expiry.
-   * `reply: true` asks for the event even when the batch has nothing to report (the shim sets it when the
-   * batch pops an error scope, so the waiting Promise always settles).
+   * One call carries **every batch of a frame tick** (`gatheredBatches` in the shim) — the batches stay
+   * separate, they only share the crossing.
    */
-  executeAsync(payload: {
-    commands: Record<string, any>[];
-    present?: boolean;
-    batch: number;
-    recorder: number;
-    reply?: boolean;
-  }): void;
+  executeAsync(payload: { batches: WGPUBatchRequest[] }): void;
   adapterInfo(): WGPUAdapterInfo | undefined;
   shaderCompilationInfo(params: { module: number }): WGPUShaderCompilationInfo | undefined;
   canvasInfo(params: { canvas: string }): WGPUCanvasInfo | undefined;

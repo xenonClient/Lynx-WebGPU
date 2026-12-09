@@ -54,7 +54,10 @@ export function installNativeMock(overrides = {}) {
       state.heldResults = [];
       for (const event of held) emitGlobalEvent('webgpu:batchresult', event);
     },
+    /** Every batch native received, in order — however many bridge calls carried them. */
     executeCalls: [],
+    /** One entry per `executeAsync` call: how many batches it carried. */
+    bridgeCalls: [],
     canvasInfoCalls: 0,
     readBufferCalls: [],
     resetCalls: 0,
@@ -81,22 +84,26 @@ export function installNativeMock(overrides = {}) {
 
   globalThis.NativeModules = {
     WebGPU: {
-      executeAsync(payload) {
-        state.executeCalls.push(payload);
-        const result = resolve(state.executeResult, payload) || {};
-        const event = { batch: payload.batch, recorder: payload.recorder };
-        let worthSending = payload.reply === true;
-        for (const key of ['errors', 'errorScopes', 'canvases']) {
-          if (result[key] !== undefined) {
-            event[key] = result[key];
-            worthSending = true;
+      executeAsync(request) {
+        // One bridge crossing, any number of batches — each answered on its own, in order.
+        state.bridgeCalls.push(request.batches.length);
+        for (const payload of request.batches) {
+          state.executeCalls.push(payload);
+          const result = resolve(state.executeResult, payload) || {};
+          const event = { batch: payload.batch, recorder: payload.recorder };
+          let worthSending = payload.reply === true;
+          for (const key of ['errors', 'errorScopes', 'canvases']) {
+            if (result[key] !== undefined) {
+              event[key] = result[key];
+              worthSending = true;
+            }
           }
+          if (!worthSending) continue;
+          // Rides along whenever a result is sent — never a reason to send one.
+          if (result.objects !== undefined) event.objects = result.objects;
+          if (state.deferResults) state.heldResults.push(event);
+          else emitGlobalEvent('webgpu:batchresult', event);
         }
-        if (!worthSending) return;
-        // Rides along whenever a result is sent — never a reason to send one.
-        if (result.objects !== undefined) event.objects = result.objects;
-        if (state.deferResults) state.heldResults.push(event);
-        else emitGlobalEvent('webgpu:batchresult', event);
       },
       adapterInfo() {
         return { ok: true, name: 'mock-gpu', backend: 'metal', limits: {}, hasUnifiedMemory: true };

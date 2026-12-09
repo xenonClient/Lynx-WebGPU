@@ -264,19 +264,33 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
         }
 
     /**
-     * Queues one batch (`NativeModules.WebGPU.executeAsync`). The payload is read on [gpuThread] after
-     * the module method has returned — Lynx builds fresh Java containers for every call and does not
-     * reuse them (see `LynxValues.toMap`).
+     * Queues the batches of one bridge call (`NativeModules.WebGPU.executeAsync`) — as **one task**, run
+     * in array order. The shim sends a whole frame tick's batches in one call, so the GPU thread is
+     * woken once a frame rather than once a batch; each batch is still executed and reported on its
+     * own, exactly as if it had crossed alone.
+     *
+     * The request is read on [gpuThread] after the module method has returned — Lynx builds fresh Java
+     * containers for every call and does not reuse them (see `LynxValues.toMap`).
      */
-    internal fun executeQueued(payload: Map<String, Any?>) {
+    internal fun executeQueued(request: Map<String, Any?>) {
+        val batches = request["batches"] as? List<*>
+        if (batches == null) {
+            // No batch means no batch number to answer under — the log is the only channel.
+            WGPULog.bridge.error("NativeModules.WebGPU.executeAsync: `batches` (an array of batches) is required")
+            return
+        }
         enqueue {
-            val result = try {
-                runtime.execute(payload)
-            } catch (error: Throwable) {
-                WGPULog.bridge.error("NativeModules.WebGPU: $error")
-                WGPUAssetLoading.failure(WGPUError.backend("the WebGPU bridge failed: $error"))
+            for (entry in batches) {
+                @Suppress("UNCHECKED_CAST")
+                val batch = entry as? Map<String, Any?> ?: continue
+                val result = try {
+                    runtime.execute(batch)
+                } catch (error: Throwable) {
+                    WGPULog.bridge.error("NativeModules.WebGPU: $error")
+                    WGPUAssetLoading.failure(WGPUError.backend("the WebGPU bridge failed: $error"))
+                }
+                reportBatch(batch, result)
             }
-            reportBatch(payload, result)
         }
     }
 

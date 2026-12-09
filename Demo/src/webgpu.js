@@ -381,6 +381,9 @@ function endFrameTick() {
     framePresentDebt.clear();
     for (const recorder of owing) recorder.flush(true, { presentOnly: true });
   }
+  // The frame's batches cross the bridge here, together — a tick that presented nothing (a frame of
+  // internal submissions only) still has to send what it gathered.
+  dispatchGatheredBatches();
   acknowledgeFrameTick();
 }
 
@@ -621,6 +624,66 @@ const waitingErrorScopes = new Map();
  */
 const waitingBatches = new Map();
 
+/**
+ * Batches recorded and not yet handed to native — **the batches of one frame tick cross the bridge together**.
+ *
+ * A multi-pass frame submits many times (three.js submits once per render pass), and each bridge call has a
+ * fixed price on this thread whatever it carries: the call itself, and waking the host's GPU thread, which on
+ * a device with few fast cores can take this thread's core from it. Measured on a Snapdragon 695 with 18
+ * batches a frame: 10 ms of a 33 ms frame went to the 18 calls. So inside a tick a batch is only gathered
+ * here, and the tick's end hands them all over in one call (`endFrameTick`).
+ *
+ * **They stay separate batches, in order** — native runs them one after another exactly as if each had
+ * crossed alone, so the stream's ordering contract (a batch = its queue writes + one submit) is untouched.
+ *
+ * A batch something waits on (`reply`) is not held back, and takes everything gathered before it along.
+ * Anything else native must see in order (`readBuffer`, `shaderCompilationInfo`) calls
+ * `dispatchGatheredBatches()` first.
+ *
+ * @type {WGPUBatchRequest[]}
+ */
+let gatheredBatches = [];
+
+/**
+ * Hands the gathered batches to native in one bridge call. Does nothing when there are none.
+ *
+ * When the call itself fails, every Promise waiting on one of those batches is settled (otherwise they stay
+ * pending forever and the next pop takes a stale resolver, so **the indices go out of step**) and each
+ * recorder involved hears of it once.
+ *
+ * @returns {void}
+ */
+function dispatchGatheredBatches() {
+  if (gatheredBatches.length === 0) return;
+  const batches = gatheredBatches;
+  gatheredBatches = [];
+  try {
+    nativeModule().executeAsync({ batches });
+  } catch (error) {
+    const message = `native execution failed: ${(error && /** @type {Error} */ (error).message) || error}`;
+    /** @type {Set<number>} */
+    const failed = new Set();
+    for (const entry of batches) {
+      const waiting = waitingErrorScopes.get(entry.batch);
+      if (waiting) {
+        waitingErrorScopes.delete(entry.batch);
+        Recorder.settle(waiting, []);
+      }
+      const done = waitingBatches.get(entry.batch);
+      if (done) {
+        waitingBatches.delete(entry.batch);
+        done();
+      }
+      failed.add(entry.recorder);
+    }
+    for (const serial of failed) {
+      const recorder = recorders.get(serial);
+      if (recorder) recorder.report([{ kind: 'backend', message }]);
+      else console.error(`[WebGPU:backend] ${message}`);
+    }
+  }
+}
+
 /** The global event the host sends when a batch has something to report. */
 const BATCH_RESULT_EVENT = 'webgpu:batchresult';
 
@@ -757,6 +820,9 @@ class Recorder {
    * changed canvas size arrive later through `handleBatchResult`. Batches run in the order they were
    * queued, so everything recorded before this call takes effect before everything recorded after it.
    *
+   * **Inside a frame tick the batch does not cross the bridge here** — it is gathered and the tick's end
+   * hands the frame's batches over in one call (`gatheredBatches`).
+   *
    * `present: false` marks **an internal mid-frame submission** (a batch flushed early so `popErrorScope`
    * or `mapAsync` can get a result). Native commits the batch but defers the drawable present and the
    * swapchain handle expiry until a real frame submission (`queue.submit`) — otherwise an acquired canvas
@@ -797,18 +863,10 @@ class Recorder {
     const reply = waiting.length > 0 || !!awaited;
     if (waiting.length > 0) waitingErrorScopes.set(batch, waiting);
     if (awaited) waitingBatches.set(batch, awaited);
-    try {
-      nativeModule().executeAsync({ commands, present, batch, recorder: this.serial, reply });
-    } catch (error) {
-      // Even when the bridge call itself fails, waiting Promises must be resolved. Otherwise they stay
-      // pending forever, initialization diagnostics hang, and the next pop takes a stale resolver so
-      // **the indices go out of step**.
-      if (waitingErrorScopes.delete(batch)) Recorder.settle(waiting, []);
-      if (waitingBatches.delete(batch) && awaited) awaited();
-      else if (done && !awaited) done();
-      this.report([{ kind: 'backend', message: `native execution failed: ${(error && /** @type {Error} */ (error).message) || error}` }]);
-      return;
-    }
+    gatheredBatches.push({ commands, present, batch, recorder: this.serial, reply });
+    // Inside a frame tick the batch waits for the tick's end and crosses with the rest of the frame
+    // (`gatheredBatches`) — unless something waits on its answer, which must not wait a frame for it.
+    if (frameTickDepth === 0 || reply) dispatchGatheredBatches();
     // This is where the spec's "presentation" calls "Expire the current texture".
     if (present) {
       for (const context of canvasContexts.values()) context._expireCurrentTexture();
@@ -1145,6 +1203,8 @@ class GPUBuffer extends GPUObjectBase {
       throw new OperationError('mapAsync(GPUMapMode.READ) cannot map a MAP_WRITE buffer (use GPUMapMode.WRITE)');
     }
     this._recorder.flush(false);
+    // The read is answered in queue order — everything recorded so far must be in the queue before it.
+    dispatchGatheredBatches();
     this._mapPending = true;
     const result = await /** @type {Promise<WGPUReadBufferResult | undefined>} */ (
       new Promise((resolve) => {
@@ -1230,6 +1290,7 @@ class GPUShaderModule extends GPUObjectBase {
   async getCompilationInfo() {
     // If there are unsent commands, this module is not in native yet — flush first (a mid-frame submission).
     this._recorder.flush(false);
+    dispatchGatheredBatches();
     const result = nativeModule().shaderCompilationInfo({ module: this.id });
     if (!result || result.ok === false) {
       this._recorder.report((result && result.errors) || []);
@@ -2492,6 +2553,8 @@ class GPUDevice {
     this._resolveLost({ reason: 'destroyed', message: 'GPUDevice.destroy() was called' });
     if (siblings.size === 0) {
       canvasSizeCache.clear();
+      // Native resets after the batches already queued — what is still gathered here must be among them.
+      dispatchGatheredBatches();
       this._runtime.reset();
     }
   }

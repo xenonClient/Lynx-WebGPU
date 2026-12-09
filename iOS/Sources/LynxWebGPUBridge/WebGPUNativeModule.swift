@@ -47,15 +47,16 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
 
     // MARK: - Command execution
 
-    /// Queues one batch of the command stream and **returns at once, with nothing**.
+    /// Queues batches of the command stream and **returns at once, with nothing**.
     ///
-    /// What the batch has to report comes back in the `webgpu:batchresult` global event
-    /// (`LynxWebGPUHost.reportBatch`) — only when there is something to report. It returns nothing
-    /// rather than a status: a returned dictionary is converted to a JS value on the JS thread, the
-    /// cost this method exists to take off it.
+    /// One call carries every batch of a frame tick; they run in array order, each on its own. What a
+    /// batch has to report comes back in the `webgpu:batchresult` global event
+    /// (`LynxWebGPUHost.reportBatch`) — one event per batch, only when there is something to report.
+    /// It returns nothing rather than a status: a returned dictionary is converted to a JS value on
+    /// the JS thread, the cost this method exists to take off it.
     ///
-    /// - Parameter payload: `{"commands": [{op: …}, …], "present": Bool, "batch": Int,
-    ///   "recorder": Int, "reply": Bool}` — `batch` and `recorder` come back as the event's tags,
+    /// - Parameter payload: `{"batches": [{"commands": [{op: …}, …], "present": Bool, "batch": Int,
+    ///   "recorder": Int, "reply": Bool}, …]}` — `batch` and `recorder` come back as the event's tags,
     ///   `reply` asks for the event even when the batch has nothing to report.
     public func executeAsync(_ payload: [String: Any]) {
         guard let host else {
