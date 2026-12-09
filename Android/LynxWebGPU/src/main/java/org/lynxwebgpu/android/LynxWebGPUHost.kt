@@ -11,7 +11,9 @@ import com.lynx.tasm.behavior.Behavior
 import com.lynx.tasm.behavior.LynxContext
 import com.lynx.tasm.behavior.ui.LynxUI
 import java.lang.ref.WeakReference
+import org.lynxwebgpu.android.bridge.WebGPUCanvasCompositing
 import org.lynxwebgpu.android.bridge.WebGPUCanvasUI
+import org.lynxwebgpu.android.bridge.WebGPUCanvasView
 import org.lynxwebgpu.android.bridge.WebGPUFrameTicker
 import org.lynxwebgpu.android.bridge.WebGPUNativeModule
 import org.lynxwebgpu.core.WGPUAssetProvider
@@ -52,6 +54,14 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
      */
     private val resizeGate = WGPUCanvasResizeGate()
     private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * Keeps each canvas view compositing as JS configured it (`alphaMode` → `TextureView.isOpaque`).
+     * The runtime cannot do this itself — it holds only the `Surface` — so it reports `configure()` and
+     * this applies it (see `WebGPUCanvasCompositing`). It takes the runtime's one configuration
+     * listener: **one host per runtime**, as [detach] resetting the runtime already assumes.
+     */
+    private val compositing = WebGPUCanvasCompositing(runtime)
 
     /**
      * Where the name from JS's `loadAsset(name)` is resolved into bytes. Swap it and the app decides
@@ -116,9 +126,14 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
     // choose the moment a resize is applied (only the frame ticker knows where a frame boundary is).
     // All of it runs on the main thread — these are view callbacks.
 
-    /** The element exists. */
-    internal fun attachCanvas(identifier: String) {
+    /**
+     * The element exists, drawn by [view]. The view takes the canvas's configuration now — JS may have
+     * configured before the element existed (the runtime keeps that `configure()` for it), and it
+     * does not configure again.
+     */
+    internal fun attachCanvas(identifier: String, view: WebGPUCanvasView) {
         runtime.attachCanvas(identifier)
+        compositing.attach(identifier, view)
         WGPULog.canvas.info("<webgpu-canvas> registered — $identifier")
     }
 
@@ -152,8 +167,9 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
     }
 
     /** The element is gone (or took another `canvas-id`). */
-    internal fun detachCanvas(identifier: String) {
+    internal fun detachCanvas(identifier: String, view: WebGPUCanvasView?) {
         resizeGate.forget(identifier)
+        view?.let { compositing.detach(identifier, it) }
         runtime.detachCanvas(identifier)
         WGPULog.canvas.info("<webgpu-canvas> detached — $identifier")
     }

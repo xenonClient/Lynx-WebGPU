@@ -462,10 +462,11 @@ internal class DawnWindowCanvas(
      * what iOS's layer canvas always asks for).
      *
      * **What is given up:** the composite mode JS asked for may not be the one in effect, and the
-     * surface cannot be made to honour it. With `Inherit`, whether the canvas composites as opaque or
-     * blends with what is behind it is decided by the view that owns the `Surface`
-     * (`TextureView.isOpaque`) — so whoever owns that view should read [requestedAlphaMode] and this
-     * property and set the view to match. Nothing here can do that for it.
+     * surface cannot be made to honour it. Nothing visible is lost by it, though: with `Inherit`,
+     * whether the canvas composites as opaque or blends with what is behind it is decided by the view
+     * that owns the `Surface` (`TextureView.isOpaque`), and the bridge sets that view from the
+     * requested mode (`WebGPUCanvasCompositing`, through `WebGPURuntime.canvasConfiguration`) —
+     * nothing here can reach the view itself.
      */
     val appliedAlphaMode: Int
         get() {

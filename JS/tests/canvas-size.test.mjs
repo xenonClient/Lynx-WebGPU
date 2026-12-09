@@ -130,6 +130,27 @@ test('after unconfigure nothing can be drawn and getConfiguration is null', asyn
   assert.doesNotThrow(() => context.getCurrentTexture());
 });
 
+test('unconfigure sends nothing to the runtime — the native canvas keeps its configuration', async () => {
+  // Pinned on purpose: Android's canvas view takes its opacity from the runtime's last configureCanvas
+  // (Android/…/WebGPURuntime.kt, `setCanvasConfigurationListener`). The frame on screen is not erased at
+  // unconfigure, so the view keeps compositing it as drawn — iOS's layer does the same.
+  const state = installNativeMock();
+  const device = await makeDevice();
+  const context = gpu.getCanvasContext('overlay');
+  context.configure({ device, format: 'rgba8unorm', alphaMode: 'premultiplied' });
+  device.queue.submit([]);
+  const before = state.executeCalls.length;
+  const configured = state.executeCalls.flatMap((payload) => payload.commands).filter((c) => c.op === 'configureCanvas');
+  assert.equal(configured.length, 1, 'the configure itself does reach the runtime');
+  assert.equal(configured[0].alphaMode, 'premultiplied');
+
+  context.unconfigure();
+  device.queue.submit([]);
+
+  const sent = state.executeCalls.slice(before).flatMap((payload) => payload.commands);
+  assert.deepEqual(sent.filter((command) => /canvas/i.test(command.op)), [], 'no canvas command for unconfigure');
+});
+
 test('the same canvasId gives the same context', async () => {
   installNativeMock();
   const device = await makeDevice();

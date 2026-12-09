@@ -32,7 +32,7 @@ JS 클라이언트(shim) 테스트 — 의존성 없이 node 내장 러너로 �
 `NativeModules.WebGPU`를 목으로 바꿔 커맨드 페이로드·왕복 횟수를 단언한다:
 
 ```zsh
-cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 28개 · 케이스 184개
+cd JS && npm test            # NODE_OPTIONS=--expose-gc node --test 'tests/*.test.mjs' — 파일 28개 · 케이스 185개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사
 ```
 
@@ -212,8 +212,8 @@ Android 런타임(`LynxWebGPUContext` — 엔진 + Dawn)도 **같은 31검사**�
 Swift 스위트를 Metal 런타임에 돌린 호출 기록을 Kotlin 스위트에 재생해 382개 호출이 일치하는 것을 확인했다.
 
 ```zsh
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 205개 (호스트 JVM)
-cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 적합성 31검사 + 백엔드 스모크 (에뮬레이터/기기)
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 213개 (호스트 JVM)
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 적합성 31검사 + 백엔드 스모크 + 캔버스 합성 (에뮬레이터/기기)
 adb logcat -d -s WebGPUConformance
 ```
 
@@ -343,7 +343,7 @@ try XCTSkipUnless(harness.supports(.indirectArguments), "this device does not su
 - 비동기 경로(`readBuffer`)는 `XCTestExpectation`으로 검증한다.
 - 테스트 더블은 손으로 만든다 (모킹 라이브러리 없음).
 
-## 6. 커버리지 대상 (Swift 554 + JS 184 — 테스트 **케이스** 수다)
+## 6. 커버리지 대상 (Swift 554 + JS 185 — 테스트 **케이스** 수다)
 
 | 영역 | 파일 | 주요 케이스 |
 |---|---|---|
@@ -492,6 +492,8 @@ LYNXWEBGPU_WGSL_CORPUS=… LYNXWEBGPU_WGSL_DUMP=/tmp/msl swift test --filter Sam
 | `images` | **이미지 경로 체크리스트 13종** — ASTC 4x4·6x5와 BC1 블록을 손으로 인코딩해 올리고 **되읽은 픽셀 색으로** 확인한다. 블록 경계·렌더 타깃 거부, `createImageBitmap`의 색·방향·`flipY`·부분 복사까지. 기기가 못 하는 압축 계열은 실패가 아니라 `–`로 표시한다 (시뮬레이터에는 BC가 없다) |
 | `spec` | **명세 표면 체크리스트 14종** — 이번에 채운 기능(디버그 마커·`getCompilationInfo`·`adapter.info`·부분 매핑·`clearBuffer`·비동기 파이프라인·`uncapturederror`·core 포맷·`unconfigure`)을 **진짜 GPU와 진짜 브리지**를 지나 값으로 확인한다. 단위 테스트가 목으로 맞춘 계약이 실기에서도 맞는지 보는 자리다 |
 | `three` | **three.js WebGPURenderer 기능 체크리스트 16종** — 렌더러가 자기 부트스트랩(navigator.gpu → adapter.features → requiredFeatures → device.lost → rAF 루프)을 그대로 밟은 뒤, 렌더 타깃에 그려 `readRenderTargetPixelsAsync`로 **픽셀 값을 단언**한다: shim 직접 프로브 2종(버퍼/텍스처 왕복 — three 실패 시 층 가르기용) → 클리어색 → 단색 쿼드(노드 셰이더→WGSL) → DataTexture 샘플링 → **압축 텍스처**(`CompressedTexture` + ASTC — three가 스스로 `_copyCompressedBufferToTexture`로 가서 블록 단위 `bytesPerRow`를 계산한다) → **외부 이미지**(`createImageBitmap` → three가 스스로 `queue.copyExternalImageToTexture`를 부른다) → Standard+Directional 조명. HUD에 ✓/✗와 실제 (r,g,b), 스트림 통계(P/I 배치·오류 수)가 뜨고, **ASTC 압축 데이터를 입은 큐브**가 네이티브로 디코딩한 PNG 배경 앞에서 회전한다 — 새 경로가 화면을 실제로 만드는지 보는 자리다. **기록 시점 스냅샷 버그를 잡아낸 화면**이고 (copySize가 flush 전에 reset되어 폭 0 복사가 나가던 것), **복사 시점 `flipY` 누락도 여기서 드러났다** (three의 `Texture.flipY` 기본값이 true라 이미지가 조용히 뒤집혀 있었다) |
+
+| `overlay` | **투명 오버레이** — 화면 전체 캔버스를 `alphaMode: 'premultiplied'`로 Lynx 타일 **위에** 얹는다. 매 프레임 투명 검정으로 지우고 빛 덩어리와 반투명 띠만 그린다. 타일이 그 사이로 비쳐 보이면 정상이다. 버튼이 같은 캔버스를 `opaque`로 재configure한다. 그때 덩어리 주변이 검게 되는 것은 명세대로다(알파 무시). 두 방향 전환이 다 맞아야 한다. Android에서 합성을 정하는 뷰 쪽 연결(`WebGPUCanvasCompositing`)을 보는 자리다. `-altMode 1`(Android `--ez altMode true`)은 `opaque`로 시작한다. **iOS에서는 아직 띄워 보지 않았다** |
 
 `interactive` · `hdr` · `scrollpass` · `fog`는 **모달 전체 화면**으로 올라온다 (닫기 버튼은 화면 왼쪽 위).
 밀어서 뒤로 가기 제스처가 캔버스를 끄는 드래그를 가로채기 때문이다 — `DemoScene.coversFullScreen`.

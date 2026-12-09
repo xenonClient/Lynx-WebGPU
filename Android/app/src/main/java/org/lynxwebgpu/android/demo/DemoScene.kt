@@ -31,7 +31,8 @@ enum class DemoScene(val rawValue: String, val title: String, val subtitle: Stri
     Spec("spec", "Spec surface checklist", "14 spec surfaces — debug markers, diagnostics, partial mapping — checked by value"),
     Images("images", "Images and compressed textures", "ASTC and BC blocks plus PNG decoding, checked by the pixel colors read back"),
     Contracts("contracts", "Contract checklist", "Buffer copy defaults and ranges, integer vec3 layout, bundle isolation, reverse format mapping"),
-    ThreeLab("threelab", "three.js advanced combinations", "TSL procedural materials · shadow maps · compute particles · instancing · bloom");
+    ThreeLab("threelab", "three.js advanced combinations", "TSL procedural materials · shadow maps · compute particles · instancing · bloom"),
+    Overlay("overlay", "Transparent overlay", "alphaMode: 'premultiplied' over Lynx views — the views must show through");
 
     val bundleName: String get() = "$rawValue.lynx.bundle"
 

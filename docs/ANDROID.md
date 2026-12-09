@@ -85,6 +85,8 @@ Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의
 | `setCanvasSurface(identifier, surface, w, h)` | 서피스가 왔다. 이전 것을 교체하고 **JS가 한 설정을 다시 적용한다** |
 | `releaseCanvasSurface(identifier)` | 서피스가 곧 파괴된다. 돌아가기 전에 그 창의 사용을 끝낸다. 캔버스와 설정은 남는다 |
 | `detachCanvas(identifier)` | 엘리먼트가 사라졌다. 캔버스 · 서피스 · 설정을 다 지운다 |
+| `canvasConfiguration(identifier)` | JS가 마지막으로 한 `configure()`. 엘리먼트가 붙을 때 읽는다 (없으면 null) |
+| `setCanvasConfigurationListener(listener)` | `configure()`마다 알린다. JS 스레드에서, 배치 도중에 불린다 |
 
 서피스가 없는 동안의 동작:
 
@@ -98,6 +100,21 @@ Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의
 서피스나 크기가 바뀔 때마다 JS에 알리고(`webgpu:canvaschange`), 프레임 루프가 도는 동안의 리사이즈를
 프레임 경계까지 미룬다 (`docs/LYNX-INTEGRATION.md` §5 "캔버스 크기가 바뀔 때"). 서피스가 사라질 때도
 알리므로, 씬은 옛 크기로 계속 그리다 오류를 내는 대신 0×0을 읽고 프레임을 건너뛴다.
+
+**투명 합성은 뷰가 정한다** (`alphaMode`). iOS 런타임은 레이어를 받아 `layer.isOpaque`를 직접
+정하지만, 여기 런타임이 받는 것은 `Surface`(만드는 쪽)뿐이다. 캔버스가 뒤와 섞이는지는 그것을 받아
+그리는 `TextureView`의 `isOpaque`가 정하고, 그 뷰는 엘리먼트 것이다. 그래서 런타임은 `configure()`를
+알리기만 하고(위 표의 마지막 두 줄), 브리지의 `WebGPUCanvasCompositing`이 뷰에 적용한다:
+
+- `alphaMode: 'opaque'`(기본값이고, `configure()` 전도 같다) → 불투명. `'premultiplied'` → 뒤와 섞인다.
+- 맞추는 시점은 두 가지다. `configure()` 알림(JS 스레드 → 메인 스레드로 넘김)과 뷰가 캔버스 id에
+  붙을 때(엘리먼트가 늦게 생김 · `canvas-id` 변경 · 뷰 재생성)다. 붙을 때는 그 순간의 설정을 읽는다.
+- `unconfigure()`와 `reset()`(페이지를 나갈 때, `device.destroy()`)은 뷰를 **그대로 둔다.** 둘 다 화면의
+  마지막 프레임을 지우지 않는다. 그런데 뷰만 불투명으로 돌리면 오버레이의 투명한 자리가 까맣게 된다.
+  iOS 레이어도 `configure` 때만 바뀐다.
+- 뷰는 메인 스레드에서만 바뀐다. 진입점이 스스로 메인으로 넘기고, 가장 안쪽 함수만 스레드를 검사한다.
+
+표면 자체의 composite alpha는 여전히 요청과 다를 수 있다 (§5-1). 보이는 결과는 뷰가 정하므로 명세와 같다.
 
 `releaseCanvasSurface`는 **메인 스레드를 잠깐 막는다.** Dawn은 스왑체인을 지연 삭제하는데, 삭제가
 끝나기 전에 같은 창에 새 표면을 만들면 Vulkan이 "창이 사용 중"이라고 거부하고 Dawn이 그것을 장치
@@ -214,14 +231,15 @@ adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
 ```zsh
 cd Android
 
-# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (205개)
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (213개)
 ./gradlew :LynxWebGPUCore:test
 
-# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (19개)
+# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (25개)
 #   DawnConformanceTest   적합성 31검사 (iOS의 Metal · Dawn 런타임이 통과하는 것과 같은 검사)
 #   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 15개
 #   LynxWebGPUContextTest 런타임 수명 2개
 #   DawnSpikeTest         바인딩에 대한 전제(오류 콜백이 동기로 온다 등)를 재는 1개
+#   WebGPUCanvasCompositingTest  캔버스 뷰의 투명 합성이 alphaMode를 따르는지 6개 (Lynx 없이)
 ./gradlew :LynxWebGPU:connectedDebugAndroidTest
 adb logcat -d -s WebGPUConformance          # 검사별 결과
 
@@ -231,6 +249,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n org.lynxwebgpu.android.demo/.MainActivity                        # 씬 목록
 adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo wgsl         # 바로 진입
 adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo bundle --ez altMode true
+adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo overlay      # 투명 합성
 adb exec-out screencap -p > shot.png
 ```
 
@@ -238,23 +257,32 @@ adb exec-out screencap -p > shot.png
   만들면(`cd Demo && npm run sync`) 앱만 다시 빌드하면 된다.
 - 런타임 로그는 Logcat에 `LynxWebGPU/<분류>` 태그로 나온다 (`adb logcat | grep LynxWebGPU/`).
 - **계측 테스트를 동시에 둘 돌리지 않는다.** 같은 테스트 패키지를 설치하므로 서로의 APK를 지운다.
+  무선 디버깅에서는 같은 기기가 `adb devices`에 두 줄(IP · mDNS)로 잡히기도 한다. 그러면
+  `connectedDebugAndroidTest`가 같은 기기에서 두 번 돈다. `ANDROID_SERIAL`로 하나만 고른다.
 - 도구 버전: Gradle 9.5.0 · AGP 9.3.3 · Kotlin 2.2.10 · compileSdk 37 · minSdk 30 ·
   `androidx.webgpu` 1.0.0-alpha06 · Lynx 4.2.0. Gradle 데몬은 JDK 25를 쓴다(없으면 내려받는다).
 
 ### 검증된 범위
 
-에뮬레이터(API 35, arm64, 16KB 페이지) 하나에서 쟀다. 이 에뮬레이터의 Vulkan은 **소프트웨어
+아래 표는 에뮬레이터(API 35, arm64, 16KB 페이지) 하나에서 쟀다. 이 에뮬레이터의 Vulkan은 **소프트웨어
 래스터라이저(llvmpipe)**라서 정확성은 볼 수 있어도 성능은 볼 수 없다.
 
 | 검증 | 결과 |
 |---|---|
 | Core 단위 테스트 | 205개 통과 |
 | 적합성 스위트 | 31/31 통과 |
-| 데모 씬 25개 | 21개 정상 · `msl`은 계약대로 거부 · 3개는 §5-2 |
+| 데모 씬 25개 | 21개 정상 · `msl`은 계약대로 거부 · 3개는 §5-2 (`overlay`는 이 표 이후에 더해졌다 — 아래 실기기 표) |
 | 회전 · 폴더블 전환 | 폴더블 에뮬레이터(Pixel Fold 구성, 디스플레이 둘)에서 `cube` · `stencil` · `query` 씬으로 접기·펴기·회전·화면이 꺼진 채 전환을 반복 — 검증 오류 없이 이어서 그린다 |
 
-**실기기에서는 아직 한 번도 돌리지 않았다.** 실제 GPU 드라이버, 60fps 성능, 투명 캔버스의 합성은
-확인하지 못했다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다. 실기기 폴더블에서 "화면을 전환하면
+실기기에서 확인한 것은 아래가 전부다 (Android 13, Adreno 619):
+
+| 검증 | 결과 |
+|---|---|
+| 계측 테스트 | 25개 통과 (적합성 31/31 포함) |
+| 투명 합성 (`overlay` 씬) | `premultiplied`에서 캔버스 아래 Lynx 뷰가 비쳐 보이고, `opaque`로 바꾸면 검게 덮이며(명세대로 알파를 무시), 다시 돌리면 비친다. 고치기 전에는 `premultiplied`도 검게 덮였다 |
+| 다른 씬 | `scrollpass` · `triangle` — 오류 없이 그린다 (기본 `opaque`) |
+
+60fps 성능과 나머지 씬은 실기기에서 재지 않았다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다. 실기기 폴더블에서 "화면을 전환하면
 캔버스가 비어 보인다"는 보고가 있었는데, 에뮬레이터에서는 같은 증상이 재현되지 않았다. 그때 찾아
 고친 것은 크기 변화를 씬이 늦게 따라가던 문제(§3-3)이고, 보고된 증상의 원인이 그것인지는 실기기
 로그로 확인해야 한다.
@@ -267,7 +295,7 @@ adb exec-out screencap -p > shot.png
 
 | 자리 | 지금 | 근본 해결 |
 |---|---|---|
-| 캔버스 `alphaMode` | 표면이 지원한다고 보고한 모드가 아니면 `Auto`로 넘긴다. Android 표면은 흔히 `Inherit`만 보고하는데, 지원하지 않는 모드로 configure하면 Dawn이 거부하고 캔버스가 통째로 안 나온다. 적용된 모드는 `DawnWindowCanvas.appliedAlphaMode`에 남는다 | 요청한 모드에 맞춰 `TextureView.isOpaque`를 정하도록 브리지에 연결한다 (아직 없다 — 캔버스는 항상 불투명으로 합성된다) |
+| 캔버스 `alphaMode` (표면) | 표면이 지원한다고 보고한 모드가 아니면 표면의 첫 모드로 넘긴다. Android 표면은 흔히 `Inherit`만 보고하는데, 지원하지 않는 모드로 configure하면 Dawn이 거부하고 캔버스가 통째로 안 나온다. 적용된 모드는 `DawnWindowCanvas.appliedAlphaMode`에 남는다. **보이는 합성은 영향이 없다** — `Inherit`에서는 `Surface`를 받는 뷰가 정하고, 브리지가 요청한 모드로 `TextureView.isOpaque`를 맞춘다 (§2-3) | 없다. `Inherit`에서 뷰가 정하는 것이 플랫폼의 방식이다 |
 | `colorSpace` · `toneMapping` | 적용하지 않고 `unsupported`를 한 번 낸다. 캔버스는 계속 그려진다 | 바인딩에서 색 관리는 표면 **생성** 옵션이다. configure 때 같은 창 위에 표면을 다시 만든다 |
 | 네이티브 창 참조 | 표면을 만들 때마다 `ANativeWindow` 참조가 하나 샌다. 바인딩에 `ANativeWindow_release`에 해당하는 것이 없다 | 자체 JNI 함수 하나를 더한다 (모듈에 NDK 빌드가 생긴다) |
 | `language: "msl"` | `unsupported`로 거부한다 | 없다. Metal 전용 op이고, 거부하는 것이 계약이다 (`docs/COMMAND-STREAM.md` §4-1) |

@@ -31,6 +31,7 @@ export default defineConfig({
       images: './src/images/index.tsx',
       contracts: './src/contracts/index.tsx',
       threelab: './src/threelab/index.tsx',
+      overlay: './src/overlay/index.tsx',
     },
     // PrimJS has no web globals such as self/performance/navigator, and a `globalThis.X = …` assignment is
     // not reflected in bare identifier resolution. So the names web libraries (three.js and the like) use

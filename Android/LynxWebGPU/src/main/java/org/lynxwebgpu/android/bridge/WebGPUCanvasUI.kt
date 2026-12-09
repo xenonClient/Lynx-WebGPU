@@ -3,6 +3,7 @@ package org.lynxwebgpu.android.bridge
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -16,6 +17,8 @@ import com.lynx.tasm.behavior.ui.LynxUI
 import com.lynx.tasm.event.LynxDetailEvent
 import kotlin.math.roundToInt
 import org.lynxwebgpu.android.LynxWebGPUHost
+import org.lynxwebgpu.core.WGPUCanvasAlphaMode
+import org.lynxwebgpu.core.WGPUCanvasConfiguration
 
 /**
  * The view behind `<webgpu-canvas>` — a `TextureView`, whose `Surface` is the swapchain.
@@ -27,6 +30,9 @@ import org.lynxwebgpu.android.LynxWebGPUHost
  * a hole in everything beneath it. This is a compositing-correctness choice made at a cost of one
  * extra GPU copy per frame; the runtime takes any `Surface`, so nothing below this class depends
  * on it.
+ *
+ * **Whether it blends with what is behind is this view's setting, not the surface's** — see
+ * [applyCanvasConfiguration].
  */
 @SuppressLint("ViewConstructor")
 class WebGPUCanvasView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
@@ -101,6 +107,24 @@ class WebGPUCanvasView(context: Context) : TextureView(context), TextureView.Sur
     }
 
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+
+    /**
+     * Composites the canvas the way `configure()` asked: `alphaMode: "opaque"` covers what is behind
+     * (the spec ignores the canvas alpha there), `"premultiplied"` blends over it — `TextureView`
+     * content is premultiplied, so that is the blend `setOpaque(false)` gives. No configuration yet
+     * means the spec default, opaque, which is also the `TextureView` default: nothing changes until
+     * JS asks for transparency. iOS's runtime sets the same thing on its layer
+     * (`layer.isOpaque = alphaMode == .opaque`); here the view is the element's, so the element side
+     * does it (`WebGPUCanvasCompositing` decides when).
+     *
+     * **Main thread only, and checked** — the one caller that runs elsewhere (the runtime's listener,
+     * on the JS thread) only ever reaches this through a post, and the check keeps it that way.
+     */
+    internal fun applyCanvasConfiguration(configuration: WGPUCanvasConfiguration?) {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "a <webgpu-canvas> view can only change on the main thread" }
+        val alphaMode = configuration?.alphaMode ?: WGPUCanvasAlphaMode.Opaque
+        setOpaque(alphaMode == WGPUCanvasAlphaMode.Opaque)
+    }
 
     /**
      * A canvas covers what is beneath it, as on the web — so it takes the touch unless passthrough
@@ -179,11 +203,11 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
      */
     private fun syncAttachment() {
         val identifier = canvasIdentifier ?: return
+        val view = mView ?: return
         if (registeredCanvasIdentifier != identifier) {
-            host.attachCanvas(identifier)
+            host.attachCanvas(identifier, view)
             registeredCanvasIdentifier = identifier
         }
-        val view = mView ?: return
         val surface = view.surface ?: return
         if (surfaceAttached) return
         host.setCanvasSurface(
@@ -199,7 +223,7 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     fun setCanvasId(value: String?) {
         val next = value?.takeIf { it.isNotEmpty() }
         if (next == canvasIdentifier) return
-        registeredCanvasIdentifier?.let { host.detachCanvas(it) }
+        registeredCanvasIdentifier?.let { host.detachCanvas(it, mView) }
         registeredCanvasIdentifier = null
         surfaceAttached = false
         canvasIdentifier = next
@@ -229,7 +253,7 @@ class WebGPUCanvasUI(context: LynxContext, private val host: LynxWebGPUHost) :
     }
 
     override fun destroy() {
-        registeredCanvasIdentifier?.let { host.detachCanvas(it) }
+        registeredCanvasIdentifier?.let { host.detachCanvas(it, mView) }
         registeredCanvasIdentifier = null
         surfaceAttached = false
         super.destroy()
