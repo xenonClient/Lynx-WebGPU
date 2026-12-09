@@ -41,7 +41,7 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnChe
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 197개
+cd JS && npm test            # node 내장 러너, 202개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -238,7 +238,9 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
   JS 스레드와 메인 스레드가 공유하므로, 컴파일러 격리 대신 `WGPUObjectRegistry`/컨텍스트의 명시적 락으로 동시성을 보장한다.
 - **커맨드 실행은 브리지의 GPU 스레드에서 한다 — JS 스레드도 메인 스레드도 아니다.** `executeAsync`가
   배치를 직렬 큐(`LynxWebGPUHost`)에 넣고 바로 반환하고, 결과는 `webgpu:batchresult` 전역 이벤트로
-  **알릴 것이 있을 때만** 돌아간다 (`docs/ARCHITECTURE.md` §3). 순서 계약은 "큐 하나, 받은 순서"로 지킨다 —
+  **알릴 것이 있을 때만** 돌아간다 (`docs/ARCHITECTURE.md` §3). shim은 **프레임 틱 안의 배치를 모아 틱
+  끝에 호출 한 번으로** 넘긴다 (`gatheredBatches`) — 네이티브가 순서대로 봐야 하는 호출을 shim에 새로
+  더하면 그 전에 `dispatchGatheredBatches()`를 부를 것 (`mapAsync`·`getCompilationInfo`가 그렇게 한다). 순서 계약은 "큐 하나, 받은 순서"로 지킨다 —
   배치에 기대는 호출(`readBuffer` · `shaderCompilationInfo` · `reset`)을 새로 더하면 **같은 큐에 넣을 것**
   (`enqueue`/`afterQueued`). 직접 `runtime`을 부르면 아직 실행 안 된 배치를 앞질러 조용히 틀린다.
   Metal 인코딩은 메인 스레드를 요구하지 않으므로 메인으로 넘기면 UI와 경쟁만 한다.

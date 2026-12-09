@@ -61,11 +61,19 @@ Three.js의 지연 파이프라인 생성이 정확히 이 모양이었다.
 돌려주지 않는다 — 배치를 GPU 스레드 큐에 넣고 바로 반환하기 때문이다 (`docs/ARCHITECTURE.md` §3).
 
 ```js
-NativeModules.WebGPU.executeAsync({ commands, present, batch, recorder, reply })   // 반환값 없음
+NativeModules.WebGPU.executeAsync({ batches: [                                   // 반환값 없음
+  { commands, present, batch, recorder, reply },
+  …
+] })
 ```
+
+호출 하나가 **배치 여럿**을 싣는다. shim은 프레임 틱 안의 배치를 모았다가 틱 끝에 한 번에 넘긴다
+(틱 밖에서는 배치 하나짜리 호출이다). 네이티브는 **배열 순서대로 하나씩** 실행하고 배치마다 따로
+보고한다 — 한 호출에 실렸다고 배치가 합쳐지지 않으며, §3-5의 순서 계약은 배치 단위 그대로다.
 
 | 필드 | 뜻 |
 |---|---|
+| `commands` · `present` | §1의 배치 그대로 |
 | `batch` | shim이 매긴 배치 번호. 결과 이벤트가 그대로 되돌려 준다 |
 | `recorder` | 배치를 보낸 디바이스의 번호. 늦게 온 오류를 그 디바이스의 핸들러로 보낸다 |
 | `reply` | `true`면 알릴 것이 없어도 결과 이벤트를 보낸다 — pop한 스코프나 `onSubmittedWorkDone()`이 기다릴 때 shim이 켠다 |

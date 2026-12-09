@@ -286,7 +286,7 @@ adb exec-out screencap -p > shot.png
 | 투명 합성 (`overlay` 씬) | `premultiplied`에서 캔버스 아래 Lynx 뷰가 비쳐 보이고, `opaque`로 바꾸면 검게 덮이며(명세대로 알파를 무시), 다시 돌리면 비친다. 고치기 전에는 `premultiplied`도 검게 덮였다 |
 | 다른 씬 | `scrollpass` · `triangle` — 오류 없이 그린다 (기본 `opaque`) |
 | 큐 실행 (배치를 GPU 스레드에서) | `triangle` · `cube` · `readback` · `dynamic` · `bundle` · `particles` · `interactive` — 크래시·오류 로그 없이 그린다. `three`는 자체 검증 15/15(`compileAsync` · 버퍼/텍스처 리드백 포함) · 오류 0. `readback`(`mapAsync`)과 `dynamic`(`liveObjectCount`)은 60fps |
-| 큐 실행의 효과 | Snapdragon 695, three.js 후처리 씬(배치 18개/프레임), 디버그 빌드: JS 렌더 시간 50.5 → 33.9ms. fps는 해상도 절반에서 19.6 → 27.4, 원래 해상도에서는 GPU 한계로 18.4 → 18.6 (`docs/ARCHITECTURE.md` §3) |
+| 큐 실행의 효과 | Snapdragon 695, three.js 후처리 씬(배치 18개/프레임), 디버그 빌드, 해상도 절반: JS 쪽 벽시계 50.1 → 33.8ms(큐 실행) → 24.4ms(틱 단위로 넘기기), fps 19.9 → 23.6~28.2 → 30.2. 원래 해상도에서는 GPU 한계로 fps는 18.4 → 18.6 그대로다 (`docs/ARCHITECTURE.md` §3) |
 
 나머지 씬은 실기기에서 보지 않았고, 릴리스 빌드의 성능도 재지 않았다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다 —
 **큐 실행을 넣은 뒤에는 에뮬레이터에서도 다시 보지 않았다** (리사이즈를 큐가 빈 프레임 경계까지 미루는
