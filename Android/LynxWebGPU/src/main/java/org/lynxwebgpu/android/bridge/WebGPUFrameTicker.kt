@@ -26,8 +26,6 @@ internal class WebGPUFrameTicker {
     // Everything below is touched on the main thread only — `start`/`stop` hop there first.
     private var running = false
     private var intervalSeconds = 0.0
-    /** Timestamp of the last vsync this ticker acted on, 0 before the first. */
-    private var lastTick = 0.0
     /** Timestamp of the last delivered tick, 0 before the first. */
     private var lastDelivered = 0.0
 
@@ -42,7 +40,6 @@ internal class WebGPUFrameTicker {
     fun start(preferredFramesPerSecond: Int) {
         onMain {
             intervalSeconds = if (preferredFramesPerSecond > 0) 1.0 / preferredFramesPerSecond else 0.0
-            lastTick = 0.0
             lastDelivered = 0.0
             if (!running) {
                 running = true
@@ -55,7 +52,6 @@ internal class WebGPUFrameTicker {
         onMain {
             running = false
             Choreographer.getInstance().removeFrameCallback(callback)
-            lastTick = 0.0
             lastDelivered = 0.0
         }
     }
@@ -74,7 +70,6 @@ internal class WebGPUFrameTicker {
         if (intervalSeconds > 0 && lastDelivered > 0 &&
             timestamp - lastDelivered < intervalSeconds - TIMING_SLACK
         ) return
-        lastTick = timestamp
 
         val delta = if (lastDelivered > 0) timestamp - lastDelivered else 0.0
         if (onFrame?.invoke(timestamp, delta) == true) lastDelivered = timestamp
