@@ -64,7 +64,16 @@ internal class WebGPUFrameTicker {
         // Choreographer fires at the display's refresh rate and has no preferred-rate knob, so a
         // lower requested rate is met by passing over vsyncs. The slack keeps a 60fps request on a
         // 60Hz panel from dropping every other frame to jitter in the vsync timestamps.
-        if (intervalSeconds > 0 && lastTick > 0 && timestamp - lastTick < intervalSeconds - TIMING_SLACK) return
+        //
+        // The rate is counted from the last tick that was **delivered**, not the last one considered.
+        // On a panel faster than the requested rate (60fps on 120Hz) only every other vsync passes
+        // this filter; counting from a tick the host then held back (JS or the GPU not ready) made
+        // the next chance a whole requested interval away — the frame interval jumped 16.7 → 33.3ms
+        // with no 25ms step. Counted this way a held tick is retried at the very next vsync, and the
+        // requested rate is still never exceeded.
+        if (intervalSeconds > 0 && lastDelivered > 0 &&
+            timestamp - lastDelivered < intervalSeconds - TIMING_SLACK
+        ) return
         lastTick = timestamp
 
         val delta = if (lastDelivered > 0) timestamp - lastDelivered else 0.0

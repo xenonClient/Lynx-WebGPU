@@ -149,6 +149,11 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 - **캔버스 뷰는 `TextureView`다.** 뷰 계층 안에서 합성되므로 Lynx 엘리먼트와의 겹침 · 스크롤 · 투명이
   iOS의 레이어 기반 캔버스처럼 맞는다. 대가는 프레임마다 GPU 복사 한 번이다. 런타임은 `Surface`만
   받으므로 `SurfaceView`로 바꾸려면 엘리먼트만 고치면 된다.
+- **보류된 틱은 다음 vsync에 다시 보낸다.** `Choreographer`는 화면 주사율로 불리고 요청 주기는 vsync를
+  걸러서 맞춘다. 그 주기를 "마지막으로 **전달한** 틱"부터 센다 — "마지막으로 본 틱"부터 세면, 120Hz
+  화면에서 60fps를 요청했을 때 JS나 GPU가 준비되지 않아 보류한 틱의 다음 기회가 8.3ms가 아니라 16.7ms
+  뒤가 되어 프레임 간격이 16.7 → 33.3ms로 건너뛴다 (25ms 칸이 없다). 60Hz 화면에서는 차이가 없다.
+  iOS는 `CADisplayLink`가 주기를 직접 관리해서 이 코드가 없다.
 - **프레임 틱은 뷰가 화면에 없으면 보내지 않는다.** iOS는 디스플레이 링크가 앱과 함께 멈추지만
   `Choreographer`는 그러지 않는다.
 - **GPU 스레드는 유휴 시 사라지는 단일 스레드 실행기다** (`LynxWebGPUHost.gpuThread`). iOS는 직렬
@@ -286,7 +291,7 @@ adb exec-out screencap -p > shot.png
 | 투명 합성 (`overlay` 씬) | `premultiplied`에서 캔버스 아래 Lynx 뷰가 비쳐 보이고, `opaque`로 바꾸면 검게 덮이며(명세대로 알파를 무시), 다시 돌리면 비친다. 고치기 전에는 `premultiplied`도 검게 덮였다 |
 | 다른 씬 | `scrollpass` · `triangle` — 오류 없이 그린다 (기본 `opaque`) |
 | 큐 실행 (배치를 GPU 스레드에서) | `triangle` · `cube` · `readback` · `dynamic` · `bundle` · `particles` · `interactive` — 크래시·오류 로그 없이 그린다. `three`는 자체 검증 15/15(`compileAsync` · 버퍼/텍스처 리드백 포함) · 오류 0. `readback`(`mapAsync`)과 `dynamic`(`liveObjectCount`)은 60fps |
-| 큐 실행의 효과 | Snapdragon 695, three.js 후처리 씬(배치 18개/프레임), 디버그 빌드, 해상도 절반: JS 쪽 벽시계 50.1 → 33.8ms(큐 실행) → 24.4ms(틱 단위로 넘기기), fps 19.9 → 23.6~28.2 → 30.2. 원래 해상도에서는 GPU 한계로 fps는 18.4 → 18.6 그대로다 (`docs/ARCHITECTURE.md` §3) |
+| 큐 실행의 효과 | Snapdragon 695, three.js 후처리 씬(배치 18개/프레임), 디버그 빌드, 해상도 절반: JS 쪽 벽시계 50.1 → 33.8ms(큐 실행) → 24.4ms(틱 단위로 넘기기), fps 19.9 → 23.6~28.2 → 30.2 → 36.0(보류된 틱을 다음 vsync에 다시 보내기 — 프레임의 약 2/3가 25ms 칸으로 옮겨 갔다). 원래 해상도에서는 GPU 한계로 fps는 18.4 → 18.6 그대로다 (`docs/ARCHITECTURE.md` §3) |
 
 나머지 씬은 실기기에서 보지 않았고, 릴리스 빌드의 성능도 재지 않았다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다 —
 **큐 실행을 넣은 뒤에는 에뮬레이터에서도 다시 보지 않았다** (리사이즈를 큐가 빈 프레임 경계까지 미루는
