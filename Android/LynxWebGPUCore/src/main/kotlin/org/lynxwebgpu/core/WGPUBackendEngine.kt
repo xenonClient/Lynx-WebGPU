@@ -1558,8 +1558,31 @@ class WGPUBackendEngine(
         // unsupported usage bit, configures with the rest, then reports it), and the batch's `canvases`
         // must still report the canvas.
         touchedCanvases.add(identifier)
+        // Before the backend call too, for the same reason — and with or without a surface: what the
+        // element's view does with the alpha mode does not depend on either.
+        notifyCanvasConfigured(identifier, configuration)
         if (surface == null) return
         backend.configureSurface(surface, configuration)
+    }
+
+    @Volatile
+    private var canvasConfigurationListener: WGPUCanvasConfigurationListener? = null
+
+    override fun setCanvasConfigurationListener(listener: WGPUCanvasConfigurationListener?) {
+        canvasConfigurationListener = listener
+    }
+
+    /**
+     * A listener is host code: what it throws is its own failure, not the `configure()`'s, so it is
+     * logged rather than turned into an error for JS.
+     */
+    private fun notifyCanvasConfigured(identifier: String, configuration: WGPUCanvasConfiguration) {
+        val listener = canvasConfigurationListener ?: return
+        try {
+            listener.canvasConfigured(identifier, configuration)
+        } catch (error: Exception) {
+            WGPULog.canvas.error("the canvas configuration listener failed for '$identifier': $error")
+        }
     }
 
     private fun getCurrentTexture(command: WGPUGetCurrentTextureCommand) {
@@ -2895,6 +2918,10 @@ class WGPUBackendEngine(
     fun surface(identifier: String): WGPUBackend.Surface? = surfaceEntry(identifier)?.raw
 
     private fun surfaceEntry(identifier: String): CanvasEntry? = canvasLock.withLock { canvases[identifier] }
+
+    /** Only the canvas lock — never the execution lock — so the main thread does not wait out a batch. */
+    override fun canvasConfiguration(identifier: String): WGPUCanvasConfiguration? =
+        surfaceEntry(identifier)?.configuration
 
     /** Every attached canvas, with or without a surface. */
     val registeredSurfaceIdentifiers: List<String>

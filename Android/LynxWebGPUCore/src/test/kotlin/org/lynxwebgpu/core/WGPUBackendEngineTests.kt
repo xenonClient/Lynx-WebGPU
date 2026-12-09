@@ -949,6 +949,122 @@ class WGPUBackendEngineTests {
         assertOk(execute(acquire(1), view(2, texture = 1), pass(view = 2), op("endPass")))
     }
 
+    // --- What the element's view reads (canvasConfiguration + listener) — issue #19 ---------------
+
+    @Test
+    fun `canvasConfiguration answers what JS configured, with or without a surface`() {
+        assertNull(engine.canvasConfiguration("c"))
+        engine.attachCanvas("c")
+        assertNull(engine.canvasConfiguration("c"))
+
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+        assertEquals(WGPUCanvasAlphaMode.Premultiplied, engine.canvasConfiguration("c")?.alphaMode)
+
+        // A surface coming and going keeps it — the view keeps compositing the same way.
+        engine.setCanvasSurface("c", Any(), 64, 64)
+        engine.releaseCanvasSurface("c")
+        assertEquals(WGPUCanvasAlphaMode.Premultiplied, engine.canvasConfiguration("c")?.alphaMode)
+
+        // A configure with no alphaMode is "opaque" (the spec default), not "unchanged".
+        assertOk(execute(op("configureCanvas", "canvas" to "c")))
+        assertEquals(WGPUCanvasAlphaMode.Opaque, engine.canvasConfiguration("c")?.alphaMode)
+
+        engine.detachCanvas("c")
+        assertNull(engine.canvasConfiguration("c"))
+    }
+
+    @Test
+    fun `a configure that outran the element is waiting for it`() {
+        // The element is created on the UI thread while JS configures on its own (see `configureCanvas`):
+        // the element reads the configuration when it attaches, since the listener fired before it existed.
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+        engine.attachCanvas("c")
+        assertEquals(WGPUCanvasAlphaMode.Premultiplied, engine.canvasConfiguration("c")?.alphaMode)
+    }
+
+    @Test
+    fun `the listener hears every configure after it is stored`() {
+        val heard = ArrayList<Pair<String, WGPUCanvasAlphaMode>>()
+        var storedWhenHeard: WGPUCanvasAlphaMode? = null
+        engine.setCanvasConfigurationListener { identifier, configuration ->
+            heard.add(identifier to configuration.alphaMode)
+            storedWhenHeard = engine.canvasConfiguration(identifier)?.alphaMode
+        }
+        engine.attachCanvas("c")
+
+        // Without a surface yet — the view composites whether or not there is one.
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+        assertEquals(WGPUCanvasAlphaMode.Premultiplied, storedWhenHeard)
+
+        engine.setCanvasSurface("c", Any(), 64, 64)
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "opaque")))
+        // The same configuration again is still reported — comparing is the listener's business.
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "opaque")))
+
+        assertEquals(
+            listOf(
+                "c" to WGPUCanvasAlphaMode.Premultiplied,
+                "c" to WGPUCanvasAlphaMode.Opaque,
+                "c" to WGPUCanvasAlphaMode.Opaque,
+            ),
+            heard,
+        )
+        // A surface arriving re-applies the configuration to the backend, but tells the listener
+        // nothing — the configuration did not change.
+        engine.releaseCanvasSurface("c")
+        engine.setCanvasSurface("c", Any(), 64, 64)
+        assertEquals(3, heard.size)
+
+        engine.setCanvasConfigurationListener(null)
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+        assertEquals(3, heard.size)
+    }
+
+    @Test
+    fun `the listener hears a configure the backend then rejects`() {
+        // The alpha mode is JS's request either way — a dropped usage bit does not make it opaque.
+        val heard = ArrayList<WGPUCanvasAlphaMode>()
+        engine.setCanvasConfigurationListener { _, configuration -> heard.add(configuration.alphaMode) }
+        engine.attachCanvas("c")
+        engine.setCanvasSurface("c", Any(), 64, 64)
+        fake.throwOn["configureSurface"] = WGPUError.validation("usage 0x8 is not supported by this surface")
+
+        val result = execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied"))
+
+        assertEquals(listOf("usage 0x8 is not supported by this surface"), messages(result))
+        assertEquals(listOf(WGPUCanvasAlphaMode.Premultiplied), heard)
+        assertEquals(WGPUCanvasAlphaMode.Premultiplied, engine.canvasConfiguration("c")?.alphaMode)
+    }
+
+    @Test
+    fun `reset forgets the configuration without telling the listener`() {
+        // The decision (see `setCanvasConfigurationListener`): the frame on screen survives a reset, so
+        // the view keeps compositing it as drawn — only a new element starts from the opaque default.
+        val heard = ArrayList<WGPUCanvasAlphaMode>()
+        engine.setCanvasConfigurationListener { _, configuration -> heard.add(configuration.alphaMode) }
+        engine.attachCanvas("c")
+        engine.setCanvasSurface("c", Any(), 64, 64)
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+
+        engine.reset()
+
+        assertNull(engine.canvasConfiguration("c"))
+        assertEquals(listOf(WGPUCanvasAlphaMode.Premultiplied), heard)
+        // The next page configures again, and that is heard as usual.
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "opaque")))
+        assertEquals(listOf(WGPUCanvasAlphaMode.Premultiplied, WGPUCanvasAlphaMode.Opaque), heard)
+    }
+
+    @Test
+    fun `a listener that throws does not fail the configure`() {
+        engine.setCanvasConfigurationListener { _, _ -> throw IllegalStateException("host bug") }
+        engine.attachCanvas("c")
+        engine.setCanvasSurface("c", Any(), 64, 64)
+
+        assertOk(execute(op("configureCanvas", "canvas" to "c", "alphaMode" to "premultiplied")))
+        assertEquals(1, fake.created("surface").single().configurations.size)
+    }
+
     @Test
     fun `a surface that replaces another releases the old one and its frame`() {
         engine.attachCanvas("c")

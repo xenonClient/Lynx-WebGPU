@@ -187,6 +187,48 @@ interface WebGPURuntime {
     /** The element is gone — forgets the canvas, its surface and its configuration. */
     fun detachCanvas(identifier: String)
 
+    /**
+     * What JS last passed to `configure()` for this canvas — null before the first `configure()`, and
+     * for a canvas this runtime does not know (or has forgotten, after [detachCanvas]).
+     *
+     * **It is how a configuration reaches what the runtime cannot touch.** iOS's runtime is handed
+     * the `CAMetalLayer` that composites the canvas, and sets `isOpaque` on it from the alpha mode
+     * itself. Here the runtime is handed only a `Surface` — the producer end — while whether the
+     * content blends with what is behind it is decided by the view that consumes it
+     * (`TextureView.isOpaque`), which belongs to the element. So the element reads the alpha mode
+     * here, when it attaches (a `configure()` that outran the element is already waiting), and again
+     * whenever [setCanvasConfigurationListener] says it changed.
+     *
+     * Called from the main thread, so it must not wait for a batch to finish.
+     *
+     * The default answers null — a runtime without it leaves every canvas composited as opaque, which
+     * is the platform view's default and what `alphaMode` defaults to.
+     */
+    fun canvasConfiguration(identifier: String): WGPUCanvasConfiguration? = null
+
+    /**
+     * Has [listener] told of every `configure()` — after the configuration is stored, so
+     * [canvasConfiguration] already answers with it. Every call, not only those that change
+     * something; the listener compares if it needs to.
+     *
+     * The listener runs **on the thread running the batch (Lynx's JS thread), in the middle of it** —
+     * hand the work to your own thread and return. The element's view, for one, can only be changed
+     * on the main thread.
+     *
+     * **Only `configure()` is reported — a configuration going away is not.** `unconfigure()` never
+     * leaves JS (there is no command for it), and [reset] (page exit, `device.destroy()`) forgets every
+     * configuration without a word. Neither clears the frame on screen either (`docs/WEBGPU-API.md`
+     * §2), so a view that kept compositing the way that frame was drawn is right: turning an overlay
+     * opaque there would black out its transparent area for as long as the frame stays — the very
+     * symptom this channel exists to fix. iOS behaves the same (its layer's `isOpaque` changes only at
+     * configure). The view takes the next configuration when JS configures again; an element that
+     * attaches after a reset reads null from [canvasConfiguration] and starts opaque, the default.
+     *
+     * One listener at a time: setting another replaces it, null removes it. The default does nothing —
+     * a runtime without it never calls the listener (see [canvasConfiguration] for what that costs).
+     */
+    fun setCanvasConfigurationListener(listener: WGPUCanvasConfigurationListener?) {}
+
     /** Reads an offscreen surface's pixels **in the configured format**. GPU work must have finished. */
     fun readCanvasPixels(identifier: String): WGPUPixelReadback
 
@@ -218,6 +260,11 @@ interface WebGPURuntime {
 
     /** Discards every GPU object (page exit, hot reload). */
     fun reset()
+}
+
+/** Told of each `configure()` — see [WebGPURuntime.setCanvasConfigurationListener]. */
+fun interface WGPUCanvasConfigurationListener {
+    fun canvasConfigured(identifier: String, configuration: WGPUCanvasConfiguration)
 }
 
 /** Convenience — passes a command array straight through (test harnesses, native-only use). */
