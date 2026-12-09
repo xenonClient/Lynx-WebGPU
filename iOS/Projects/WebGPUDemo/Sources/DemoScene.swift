@@ -30,6 +30,7 @@ enum DemoScene: String, CaseIterable {
     case images
     case contracts
     case threelab
+    case overlay
 
     /// Scenes shown full-screen — **presented modally** rather than in a navigation controller.
     ///
@@ -65,6 +66,7 @@ enum DemoScene: String, CaseIterable {
         case .images: return "Images and compressed textures"
         case .contracts: return "Contract checklist"
         case .threelab: return "three.js advanced combinations"
+        case .overlay: return "Transparent overlay"
         }
     }
 
@@ -96,6 +98,7 @@ enum DemoScene: String, CaseIterable {
         case .images: return "ASTC and BC blocks plus PNG decoding, checked by the pixel colors read back"
         case .contracts: return "Buffer copy defaults and ranges, integer vec3 layout, bundle isolation, reverse format mapping"
         case .threelab: return "TSL procedural materials · shadow maps · compute particles · instancing · bloom"
+        case .overlay: return "alphaMode: 'premultiplied' over Lynx views — the views must show through"
         }
     }
 }
