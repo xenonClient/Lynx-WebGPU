@@ -55,6 +55,39 @@ Three.js의 지연 파이프라인 생성이 정확히 이 모양이었다.
 | `canvases` | 건드린 캔버스가 있을 때 | `{ "<id>": {width, height} }` — JS가 크기 캐시를 갱신한다 |
 | `errorScopes` | pop이 있었을 때 | pop **순서 그대로**. `null`(깨끗) · 오류 객체(잡힘) · `{rejected: true}`(짝 없음) |
 
+### 2-0. 브리지를 건널 때 — `executeAsync`와 `webgpu:batchresult`
+
+위 응답은 **런타임**(`WebGPURuntime.execute`)의 반환값이다. Lynx 브리지는 그것을 JS로 그대로
+돌려주지 않는다 — 배치를 GPU 스레드 큐에 넣고 바로 반환하기 때문이다 (`docs/ARCHITECTURE.md` §3).
+
+```js
+NativeModules.WebGPU.executeAsync({ commands, present, batch, recorder, reply })   // 반환값 없음
+```
+
+| 필드 | 뜻 |
+|---|---|
+| `batch` | shim이 매긴 배치 번호. 결과 이벤트가 그대로 되돌려 준다 |
+| `recorder` | 배치를 보낸 디바이스의 번호. 늦게 온 오류를 그 디바이스의 핸들러로 보낸다 |
+| `reply` | `true`면 알릴 것이 없어도 결과 이벤트를 보낸다 — pop한 스코프나 `onSubmittedWorkDone()`이 기다릴 때 shim이 켠다 |
+
+결과는 전역 이벤트 `webgpu:batchresult`로 온다. **알릴 것이 있을 때만** 보낸다 — 오류도, pop한
+스코프도, 크기가 바뀐 캔버스도 없고 `reply`도 아니면 아무것도 보내지 않는다.
+
+```json
+{ "batch": 812, "recorder": 1, "objects": 137,
+  "errors": [ … ], "canvases": { … }, "errorScopes": [ … ] }
+```
+
+| 필드 | 언제 | 런타임 응답과 다른 점 |
+|---|---|---|
+| `batch` · `recorder` | 항상 | 요청의 값 그대로 |
+| `objects` | 이벤트를 보낼 때 항상 | 같다. 이것 때문에 이벤트를 보내지는 않는다 |
+| `errors` · `errorScopes` | 있을 때만 | 같다 |
+| `canvases` | **지난번에 알린 크기와 다를 때만** | 런타임은 건드린 캔버스를 매번 싣는다. 그대로 보내면 프레임마다 이벤트가 나간다 |
+
+`ok`와 `commandCount`는 싣지 않는다 (`ok`는 `errors`의 유무와 같고, `commandCount`는 JS가 이미 안다).
+이벤트는 배치 순서대로 오지만 shim은 순서에 기대지 않는다 — `batch` 번호로 짝을 찾는다.
+
 ### 2-1. 오류
 
 ```json

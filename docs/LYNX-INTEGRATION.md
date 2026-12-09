@@ -344,7 +344,8 @@ CSS 크기는 `bindcanvasresize`의 `width / pixelRatio`로 얻는다 (detail의
 
 | 일 | 스레드 |
 |---|---|
-| `NativeModules.WebGPU.execute()` (커맨드 해석 + Metal 인코딩) | Lynx JS 백그라운드 스레드 |
+| `NativeModules.WebGPU.executeAsync()` (배치를 큐에 넣는다 — 페이로드 복사까지) | Lynx JS 백그라운드 스레드 |
+| 커맨드 해석 + Metal 인코딩 + GPU 제출 (`runtime.execute`) | 호스트의 GPU 큐 (직렬 — `LynxWebGPUHost`). 결과는 `webgpu:batchresult` 전역 이벤트로 돌아간다 |
 | `CAMetalLayer` 프로퍼티 설정, 드로어블 크기 갱신 | 메인 (`configure`는 비동기로 넘어간다) |
 | `CADisplayLink` 프레임 이벤트 | 메인 (이벤트 전송만) |
 | `readBuffer` GPU 완료 대기 | 전용 readback 큐 |

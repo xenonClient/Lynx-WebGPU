@@ -22,7 +22,7 @@ Lynx 연동: `docs/LYNX-INTEGRATION.md` · 커맨드 스트림 명세: `docs/COM
 ```zsh
 # macOS 개발 루프 — Lynx 없이 엔진/트랜스파일러만 빌드·테스트 (가장 빠르다)
 swift build
-swift test                                   # 554개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
+swift test                                   # 563개 테스트, ~25초 (셰이더 테스트가 Metal 컴파일러를 부른다)
 swift test --filter LynxWebGPUShaderTests    # WGSL → MSL 트랜스파일러만
 swift test --filter RenderPipelineTests      # GPU 오프스크린 렌더 검증
 swift test --filter ConformanceTests         # 적합성 스위트(31검사) — 런타임 무관 계약
@@ -41,7 +41,7 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnChe
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 185개
+cd JS && npm test            # node 내장 러너, 197개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -72,7 +72,7 @@ cd Demo && mise exec -- npm run sync
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
 
 # Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 213개 — 호스트 JVM, 에뮬레이터 불필요
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 220개 — 호스트 JVM, 에뮬레이터 불필요
 cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 25개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
 adb logcat -d -s WebGPUConformance                              # 검사별 결과
 cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -143,6 +143,7 @@ iOS/Sources/
 │                         WGPUEngineObjects(핸들 메타데이터 래퍼) · WGPUImageDecoder(ImageIO)
 │                         WGPUFrameCoordinator(present 시점·in-flight 회계 — 백엔드 무관)
 │                         WGPUFrameTickGate(JS 역압) · WGPUCanvasResizeGate(리사이즈를 프레임 경계까지 보류)
+│                         WGPUFrameQueueGate(JS가 GPU 스레드보다 앞서 가는 프레임 수 — 한 프레임)
 │                         WGPUSharedTexture(공유 텍스처 요청·리사이즈 규칙·브리지 진입점)
 ├── LynxWebGPUShader/   — WGSLLexer → WGSLParser → WGSLReflection → MSLEmitter
 │                         WGSLLayout(vec3 배치 보정) · WGSLBindings(Metal 인덱스 배정)
@@ -235,8 +236,16 @@ git tag -a 0.2.0 -m "0.2.0 — 요약"
 - CLI 빌드는 전용 DerivedData(`-derivedDataPath .derivedData-cli`)를 쓴다. 사용자가 Xcode에서 동시에 빌드할 수 있다.
 - **Swift 5 언어 모드**를 쓴다 (`Package.swift`의 `swiftSettings`). GPU 객체 그래프는 Sendable이 아닌 참조 타입을
   JS 스레드와 메인 스레드가 공유하므로, 컴파일러 격리 대신 `WGPUObjectRegistry`/컨텍스트의 명시적 락으로 동시성을 보장한다.
-- **커맨드 실행은 JS 스레드에서 그대로 한다.** Metal 인코딩은 메인 스레드를 요구하지 않으므로 넘기면 UI와 경쟁만 한다.
+- **커맨드 실행은 브리지의 GPU 스레드에서 한다 — JS 스레드도 메인 스레드도 아니다.** `executeAsync`가
+  배치를 직렬 큐(`LynxWebGPUHost`)에 넣고 바로 반환하고, 결과는 `webgpu:batchresult` 전역 이벤트로
+  **알릴 것이 있을 때만** 돌아간다 (`docs/ARCHITECTURE.md` §3). 순서 계약은 "큐 하나, 받은 순서"로 지킨다 —
+  배치에 기대는 호출(`readBuffer` · `shaderCompilationInfo` · `reset`)을 새로 더하면 **같은 큐에 넣을 것**
+  (`enqueue`/`afterQueued`). 직접 `runtime`을 부르면 아직 실행 안 된 배치를 앞질러 조용히 틀린다.
+  Metal 인코딩은 메인 스레드를 요구하지 않으므로 메인으로 넘기면 UI와 경쟁만 한다.
   단 `CAMetalLayer` 프로퍼티 설정은 메인 스레드 전용이라 **비동기**로 넘긴다 (`main.sync`는 교착 위험 — `WGPUMetalLayerSurface` 참고).
+- **iOS 브리지는 배치를 큐에 넣기 전에 `WGPUPayload.detach(_:)`로 바이트까지 복사한다.** 호스트가 준
+  딕셔너리와 `Data`는 호출이 반환된 뒤에는 유효하다고 볼 수 없다. 큐로 넘기는 페이로드에 `materialize`만
+  쓰면 업로드 바이트가 실행 시점에 바뀌어 있을 수 있다.
 - **`JS/webgpu.js`를 고치면 JSDoc을 반드시 함께 쓰거나 갱신한다.** 공개 선언 `JS/webgpu.d.ts`는
   손으로 쓰는 파일이 아니라 **JSDoc에서 뽑아내는 산출물**이다 (`cd JS && npm run types`).
   - **고쳤으면 반드시 이 두 개를 직접 돌린다** — 대신해 주는 것이 없다:

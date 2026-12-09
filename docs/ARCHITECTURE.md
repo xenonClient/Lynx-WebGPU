@@ -62,9 +62,37 @@ JS                                             Native
 device.createBuffer(…)      → [createBuffer id=1]
 pass.setPipeline(p)         → [setPipeline …]        (아직 안 보냄)
 pass.draw(3)                → [draw …]
-queue.submit([cb])          ────── execute({commands}) ──────▶ 해석 → Metal 인코딩 → commit
-                            ◀───── {ok, errors, canvases} ────
+queue.submit([cb])          ── executeAsync({commands}) ──▶ GPU 스레드 큐에 넣고 바로 반환
+                                                         … 해석 → Metal 인코딩 → commit
+                            ◀─ webgpu:batchresult ─────── (알릴 것이 있을 때만)
 ```
+
+### 배치는 큐에 넣는다 — JS 스레드는 기다리지 않는다
+
+브리지는 배치를 받은 자리에서 실행하지 않는다. **전용 GPU 스레드 하나**(iOS는 직렬 디스패치 큐,
+Android는 단일 스레드 실행기)에 넣고 JS로 바로 돌아온다. 디코딩·검증·인코딩·GPU 제출이 전부
+`runtime.execute` 안에 있는데, 이것을 JS 스레드에서 돌리면 그 시간만큼 페이지의 JS가 멈춘다.
+Chrome이 JS 스레드에서는 직렬화만 하고 나머지를 GPU 프로세스에 맡기는 것과 같은 분담이다.
+
+Android 실기기(Snapdragon 695, three.js 후처리 씬, 프레임당 배치 18개·명령 약 227개)에서 잰 값:
+JS 스레드 시간의 약 34%(프레임 53ms 중 18ms)가 `execute` 안쪽이었고, 큐로 옮긴 뒤 JS의 렌더
+시간이 50.5ms → 33.9ms로 줄었다. fps는 **JS가 병목일 때만** 오른다 (같은 씬을 해상도 절반으로:
+19.6 → 27.4fps. 원래 해상도에서는 GPU가 한계라 18.4 → 18.6fps로 그대로다).
+
+- **순서는 그대로다.** 스레드가 하나이고 받은 순서대로 실행하므로, 커맨드 스트림의 순서 계약
+  (배치 = 큐 작업들 + 끝의 제출 하나, 배치는 차례로 — `docs/COMMAND-STREAM.md` §3-5)이
+  스트림을 바꾸지 않고 유지된다. 배치에 기대는 다른 호출(`readBuffer` · `shaderCompilationInfo` ·
+  `reset`)도 같은 큐를 탄다.
+- **결과는 늦게, 있을 때만 온다.** 스코프에 잡히지 않은 오류, pop한 오류 스코프의 결과, 크기가
+  바뀐 캔버스가 `webgpu:batchresult` 전역 이벤트로 돌아온다. 알릴 것이 없는 배치(프레임 루프의
+  평상시)는 아무것도 보내지 않는다 — 결과 통로가 브리지를 다시 건너지 않는다.
+- **JS는 GPU 스레드보다 한 프레임까지만 앞서 간다** (`WGPUFrameQueueGate`). 제한이 없으면 실행
+  안 된 프레임이 쌓여 입력 지연이 자라고, 프레임이 실행된 뒤에만 ack하면 다음 틱을 놓쳐 프레임
+  간격이 두 배가 된다 (가벼운 씬에서 50 → 34fps로 실측). 대가는 최악의 경우 한 프레임의 지연이다.
+- **리사이즈는 큐가 빈 프레임 경계에서 적용한다.** JS가 ack한 프레임이 아직 실행 중일 수 있으므로,
+  보류된 리사이즈가 있으면 기록된 프레임이 전부 실행될 때까지 다음 틱을 미룬다.
+- JS 스레드에 남는 것은 페이지의 JS와 **Lynx의 값 변환**(JS 객체 → 네이티브 컨테이너)이다. 위
+  측정에서 변환이 약 14%였다 — 이것은 큐로 옮길 수 없다 (호출이 반환되기 전에 끝나야 한다).
 
 핵심은 **핸들을 JS가 발급한다**는 것이다. `createBuffer`가 네이티브 왕복을 기다리지 않으므로
 생성과 사용을 한 배치에 이어서 기록할 수 있다. Chrome의 WebGPU가 Dawn wire로 GPU 프로세스와
@@ -262,7 +290,8 @@ JS 스레드와 메인 스레드가 공유하므로, 컴파일러 격리 대신 
 |---|---|---|
 | `WGPUObjectRegistry` (핸들 → 객체) | `NSLock` | JS(생성/조회), 메인(해제) |
 | `LynxWebGPUContext.surfaces` | `NSLock` | JS(조회), 메인(등록/해제) |
-| 커맨드 실행 | `executionLock` — 한 번에 하나 | JS |
+| 커맨드 실행 | `executionLock` — 한 번에 하나 | GPU 스레드 (브리지의 직렬 큐 — §3). 브리지 없이 `runtime.execute`를 직접 부르면 부른 스레드 |
+| `WGPUFrameQueueGate` (JS가 앞서 간 프레임 수) | `NSLock` | JS(프레임 기록 끝), GPU 스레드(프레임 실행 끝), 메인(프레임 경계 판단) |
 | 표면 동사 (`attachCanvas` · `attachOffscreenCanvas` · `resizeCanvas` · `detachCanvas` · `readCanvasPixels`) | 같은 `executionLock` — `WGPUBackend`의 "모든 동사는 실행 락 아래" 계약. 메인이 JS 배치 하나를 기다릴 수 있다 (`processEvents`만 `try()`로 건너뛴다) | 메인(등록·레이아웃·해제), JS·테스트(픽셀 읽기) |
 | `WGPUMetalLayerSurface.cachedSize` | `NSLock` | 메인(쓰기), JS(읽기) |
 | `WGPUFrameCoordinator` (캔버스별 in-flight) | `NSLock` | JS(커밋), GPU 완료 핸들러(완료), 메인(조회) |
@@ -278,5 +307,6 @@ JS 스레드와 메인 스레드가 공유하므로, 컴파일러 격리 대신 
   검증 레이어가 오류로 보고하는 나머지(사용 플래그 조합 등)는 거기에 맡긴다.
 - **WGSL 타입 추론기** — 구문 번역기다. MSL이 C++ 기반이라 대부분의 연산자·생성자 의미가 그대로 옮겨진다.
   옮길 수 없는 것은 조용히 틀리게 만들지 않고 명시적으로 거부한다 (`docs/WGSL.md` §4).
-- **GPU 완료 통지** — 스트림에 완료 콜백 통로가 없다. `onSubmittedWorkDone()`은 넘긴 직후
-  resolve되고, 실제로 GPU를 기다리는 것은 `mapAsync()`뿐이다 (`docs/WEBGPU-API.md` §8).
+- **GPU 완료 통지** — 스트림에 완료 콜백 통로가 없다. `onSubmittedWorkDone()`은 네이티브가 그
+  배치를 **실행한 뒤**(GPU가 끝낸 뒤가 아니다) resolve되고, 실제로 GPU를 기다리는 것은
+  `mapAsync()`뿐이다 (`docs/WEBGPU-API.md` §8).
