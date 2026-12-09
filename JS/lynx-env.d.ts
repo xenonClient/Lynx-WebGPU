@@ -21,15 +21,23 @@ interface WGPUErrorPayload {
   line?: number;
 }
 
-/** What `execute` returns. */
-interface WGPUExecuteResult {
-  ok: boolean;
-  commandCount?: number;
+/**
+ * The payload of the `webgpu:batchresult` global event — what one queued batch had to report.
+ *
+ * The host sends it **only when there is something to report** (or the batch asked with `reply`): every
+ * field but the two tags is absent when it has nothing to say.
+ */
+interface WGPUBatchResultEvent {
+  /** The batch number `executeAsync` was given. */
+  batch: number;
+  /** The recorder number `executeAsync` was given — whose error handlers `errors` belongs to. */
+  recorder?: number;
+  /** Errors no error scope caught. */
   errors?: WGPUErrorPayload[];
-  /** The pixel size of the canvases this submission touched — the size cache is refreshed from this. */
-  canvases?: Record<string, { width: number; height: number }>;
-  /** The number of GPU objects alive natively — growing every frame means a missing destroy. */
+  /** The number of GPU objects alive natively after this batch — growing every frame means a missing destroy. */
   objects?: number;
+  /** The pixel size of a canvas this batch touched, **when it differs from the last one reported**. */
+  canvases?: Record<string, { width: number; height: number }>;
   /**
    * The results of the scopes closed by `popErrorScope` in this batch — **in the order they were popped**.
    * The shim resolves Promises in that order. There are three kinds of slot (`docs/COMMAND-STREAM.md` §2):
@@ -127,8 +135,22 @@ interface WGPUSharedTextureResult {
 
 /** `NativeModules.WebGPU` — the entrance to the command stream. */
 interface WebGPUNativeModule {
-  /** `present: false` = an internal mid-frame submission — it defers the drawable present and handle expiry. */
-  execute(payload: { commands: Record<string, any>[]; present?: boolean }): WGPUExecuteResult | undefined;
+  /**
+   * Queues one batch on the host's GPU thread and **returns nothing** — the JS thread does not wait for it.
+   * Batches run in the order they were queued. What a batch has to report comes back in the
+   * `webgpu:batchresult` global event (`WGPUBatchResultEvent`), tagged with `batch` and `recorder`.
+   *
+   * `present: false` = an internal mid-frame submission — it defers the drawable present and handle expiry.
+   * `reply: true` asks for the event even when the batch has nothing to report (the shim sets it when the
+   * batch pops an error scope, so the waiting Promise always settles).
+   */
+  executeAsync(payload: {
+    commands: Record<string, any>[];
+    present?: boolean;
+    batch: number;
+    recorder: number;
+    reply?: boolean;
+  }): void;
   adapterInfo(): WGPUAdapterInfo | undefined;
   shaderCompilationInfo(params: { module: number }): WGPUShaderCompilationInfo | undefined;
   canvasInfo(params: { canvas: string }): WGPUCanvasInfo | undefined;

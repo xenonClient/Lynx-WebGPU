@@ -3,7 +3,9 @@
  *
  * It keeps the same object graph as browser WebGPU on the JS side, but actual calls are **only recorded as
  * commands** and sent to native in one go at `queue.submit()`. Handles (ids) are issued by JS, so object
- * creation does not wait for a native round trip — the bridge crossings per frame are fixed at one.
+ * creation does not wait for a native round trip, and a submitted batch is **queued** on the host's GPU
+ * thread: this thread does not wait for it to run. What a batch has to report comes back later in the
+ * `webgpu:batchresult` event (see "Batch results" below).
  *
  * See docs/ARCHITECTURE.md §3 for the design and docs/WEBGPU-API.md for the supported surface.
  */
@@ -223,6 +225,14 @@ declare class OperationError extends Error {
     constructor(message: string);
 }
 declare class Recorder {
+    /** This recorder's number in `recorders` — every batch carries it (see `handleBatchResult`). */
+    serial: number;
+    /**
+     * The number of GPU objects alive natively, as of the last batch result this recorder received
+     * (`GPUDevice.liveObjectCount`). Undefined until one arrives.
+     * @type {number | undefined}
+     */
+    liveObjects: number | undefined;
     /** @type {GPUCommand[]} */
     pending: GPUCommand[];
     /** @type {((error: WGPUError, text: string) => void)[]} */
@@ -257,7 +267,11 @@ declare class Recorder {
      */
     push(command: GPUCommand): GPUCommand;
     /**
-     * Hands the accumulated commands to native. If there is nothing to run, it does nothing.
+     * Queues the accumulated commands on the host's GPU thread. If there is nothing to run, it does nothing.
+     *
+     * **It does not wait for the batch to run** and so returns nothing: errors, error scope results and a
+     * changed canvas size arrive later through `handleBatchResult`. Batches run in the order they were
+     * queued, so everything recorded before this call takes effect before everything recorded after it.
      *
      * `present: false` marks **an internal mid-frame submission** (a batch flushed early so `popErrorScope`
      * or `mapAsync` can get a result). Native commits the batch but defers the drawable present and the
@@ -268,13 +282,16 @@ declare class Recorder {
      * browser presents at the end of a task. A deferred present goes out from `endFrameTick()` at tick end.
      *
      * @param {boolean} [present] whether this batch is a frame submission (true by default)
-     * @param {{presentOnly?: boolean}} [options] `presentOnly` is the wrap-up call at tick end —
-     *   it sends a batch even with no commands, to **push the drawable out.**
-     * @returns {WGPUExecuteResult}
+     * @param {{presentOnly?: boolean, done?: () => void}} [options] `presentOnly` is the wrap-up call at
+     *   tick end — it sends a batch even with no commands, to **push the drawable out.** `done` is called
+     *   once native has run this batch (and so every batch before it); it sends a batch even with no
+     *   commands too, and is called at once where no result can come back (no event emitter).
+     * @returns {void}
      */
     flush(present?: boolean, options?: {
         presentOnly?: boolean;
-    }): WGPUExecuteResult;
+        done?: () => void;
+    }): void;
     /**
      * Stacks a `popErrorScope` command and returns the result Promise — **without flushing.**
      *
@@ -299,6 +316,19 @@ declare class Recorder {
      * @returns {void}
      */
     settleErrorScopes(popped: (WGPUError | {
+        rejected: true;
+    } | null)[]): void;
+    /**
+     * Pairs waiting `popErrorScope()` Promises with native's results, in order (see `settleErrorScopes`).
+     *
+     * @param {{resolve: (error: WGPUError | null) => void, reject: (reason: Error) => void}[]} waiting
+     * @param {(WGPUError | {rejected: true} | null)[]} popped
+     * @returns {void}
+     */
+    static settle(waiting: {
+        resolve: (error: WGPUError | null) => void;
+        reject: (reason: Error) => void;
+    }[], popped: (WGPUError | {
         rejected: true;
     } | null)[]): void;
     /**
@@ -970,15 +1000,22 @@ declare class GPUQueue {
     }, copySize?: GPUExtent3D): void;
     /**
      * Merges the commands the encoders gathered into the stream and sends them to native **in one go**.
+     *
+     * Returns nothing, as in the spec: the batch is queued and runs after this call has returned. A failure
+     * reaches the error scope open around it (`popErrorScope()`) or the `uncapturederror` event.
      * @param {GPUCommandBuffer[]} commandBuffers
-     * @returns {WGPUExecuteResult}
+     * @returns {void}
      */
-    submit(commandBuffers: GPUCommandBuffer[]): WGPUExecuteResult;
+    submit(commandBuffers: GPUCommandBuffer[]): void;
     /**
-     * **Resolves once the work has been handed to native, not when the GPU finishes it.** The command
-     * stream has no completion channel (`docs/COMMAND-STREAM.md`), so code pacing readbacks or frames
-     * on this promise runs earlier than in a browser — `mapAsync()` is the call that does wait for the
-     * GPU (`docs/WEBGPU-API.md` §8).
+     * **Resolves once native has run everything submitted so far, not when the GPU finishes it.** The
+     * batches are queued (`submit()` does not wait for them); this sends what is still pending and waits
+     * for native to report that batch done — which, the queue being in order, means every batch before it
+     * has run too. The command stream has no GPU completion channel (`docs/COMMAND-STREAM.md`), so code
+     * pacing readbacks on this promise still runs earlier than in a browser — `mapAsync()` is the call
+     * that does wait for the GPU (`docs/WEBGPU-API.md` §8).
+     *
+     * `GPUDevice.liveObjectCount` is fresh when this resolves.
      * @returns {Promise<void>}
      */
     onSubmittedWorkDone(): Promise<void>;
@@ -1038,6 +1075,17 @@ declare class GPUDevice {
      * @param {Record<string, number>} [requiredLimits] the limits already validated in `requestDevice()`
      */
     constructor(adapter: GPUAdapter, requiredFeatures?: string[], requiredLimits?: Record<string, number>);
+    /**
+     * The number of GPU objects alive natively — an extension of this implementation, for watching for a
+     * missing `destroy()`: a count that keeps growing across frames is a leak (`docs/JS-AUTHORING.md` §8).
+     *
+     * It is the count as of **the last batch result native sent**, and native sends one only when a batch
+     * has something to report. To read a fresh value, wait for `queue.onSubmittedWorkDone()` first.
+     * Undefined until the first result arrives.
+     *
+     * @returns {number | undefined}
+     */
+    get liveObjectCount(): number | undefined;
     /**
      * The command execution error handler (`{kind, message, path}`). Unregistered, errors go to console.error.
      *
@@ -1151,9 +1199,9 @@ declare class GPUDevice {
     /**
      * The asynchronous form of `createRenderPipeline` — it reports failure **as a rejection rather than an exception**.
      *
-     * The synchronous form only records a command, so a failure arrives late, in the next `submit()`'s error
-     * array. This one wraps the creation command in error scopes, submits immediately, and resolves the
-     * Promise from the result. So **you learn right there whether this pipeline is usable** (shader translation failures included).
+     * The synchronous form only records a command, so a failure arrives late, as an uncaptured error after the
+     * next `submit()`. This one wraps the creation command in error scopes, submits immediately, and resolves
+     * the Promise from the result. So **you learn right there whether this pipeline is usable** (shader translation failures included).
      *
      * The price is one round trip — an API meant for initialization paths (`docs/JS-AUTHORING.md` §5).
      *
@@ -1281,13 +1329,10 @@ declare class GPUCanvasContext {
     /**
      * The canvas's current pixel size.
      *
-     * It reads a cache refreshed by the submission (`submit`) response, so calling it inside a frame costs no
-     * round trip — **call it every frame** rather than keeping the answer. A resize empties the cache (native
-     * reports it with `webgpu:canvaschange`), so the first call after one asks native and is already right.
-     * While the canvas has no surface under it (before layout, or with the app off screen) the size is 0×0.
-     *
-     * On a host that does not send that event the cache is corrected by the next submission response only,
-     * so the answer can be one frame stale there.
+     * It reads a cache, so calling it inside a frame costs no round trip — **call it every frame** rather than
+     * keeping the answer. A resize empties the cache (native reports it with `webgpu:canvaschange`), so the
+     * first call after one asks native and is already right. While the canvas has no surface under it (before
+     * layout, or with the app off screen) the size is 0×0.
      *
      * @returns {{width: number, height: number}}
      */

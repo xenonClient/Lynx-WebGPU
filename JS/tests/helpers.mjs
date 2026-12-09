@@ -6,8 +6,54 @@
  */
 import gpu from '../webgpu.js';
 
+/**
+ * The listeners of Lynx's `GlobalEventEmitter`, for the whole test process.
+ *
+ * **One emitter object, never replaced**: the shim registers its `webgpu:batchresult` listener once per page
+ * and keeps it, so an emitter swapped per test would leave that listener on an object nobody emits on.
+ * @type {Map<string, Function[]>}
+ */
+const listeners = new Map();
+
+const emitterModule = {
+  addListener(event, listener) {
+    listeners.set(event, [...(listeners.get(event) || []), listener]);
+  },
+  removeListener(event, listener) {
+    listeners.set(event, (listeners.get(event) || []).filter((entry) => entry !== listener));
+  },
+};
+
+/** Delivers a global event the way native does (`webgpu:frame`, `webgpu:canvaschange`, `webgpu:batchresult`). */
+export function emitGlobalEvent(event, payload) {
+  for (const listener of listeners.get(event) || []) listener(payload);
+}
+
+/**
+ * Lays a mock `NativeModules.WebGPU` — and, unless `overrides.emitter === false`, Lynx's event emitter:
+ * a batch's result comes back as a global event, so without one no error and no error scope result can
+ * reach the shim (pass `emitter: false` to test exactly that, or the frame loop's timer fallback).
+ *
+ * `executeAsync` **answers at once**: the result `executeResult` gives is turned into the
+ * `webgpu:batchresult` event native would send (only when it has something to report, or the batch asked
+ * with `reply`) and delivered before the call returns. A real host delivers it later; answering in place
+ * keeps the tests deterministic and is the earliest moment the contract allows. Set `state.deferResults`
+ * to hold the answers back, then `state.deliverResults()`.
+ */
 export function installNativeMock(overrides = {}) {
+  if (overrides.emitter === false) delete globalThis.lynx;
+  else globalThis.lynx = { getJSModule: () => emitterModule };
+
   const state = {
+    /** When true, `executeAsync` holds its answers until `deliverResults()`. */
+    deferResults: false,
+    /** @type {object[]} */
+    heldResults: [],
+    deliverResults() {
+      const held = state.heldResults;
+      state.heldResults = [];
+      for (const event of held) emitGlobalEvent('webgpu:batchresult', event);
+    },
     executeCalls: [],
     canvasInfoCalls: 0,
     readBufferCalls: [],
@@ -35,9 +81,22 @@ export function installNativeMock(overrides = {}) {
 
   globalThis.NativeModules = {
     WebGPU: {
-      execute(payload) {
+      executeAsync(payload) {
         state.executeCalls.push(payload);
-        return resolve(state.executeResult, payload);
+        const result = resolve(state.executeResult, payload) || {};
+        const event = { batch: payload.batch, recorder: payload.recorder };
+        let worthSending = payload.reply === true;
+        for (const key of ['errors', 'errorScopes', 'canvases']) {
+          if (result[key] !== undefined) {
+            event[key] = result[key];
+            worthSending = true;
+          }
+        }
+        if (!worthSending) return;
+        // Rides along whenever a result is sent — never a reason to send one.
+        if (result.objects !== undefined) event.objects = result.objects;
+        if (state.deferResults) state.heldResults.push(event);
+        else emitGlobalEvent('webgpu:batchresult', event);
       },
       adapterInfo() {
         return { ok: true, name: 'mock-gpu', backend: 'metal', limits: {}, hasUnifiedMemory: true };
@@ -90,25 +149,15 @@ export function installNativeMock(overrides = {}) {
  * deterministic (a throwing callback is caught right there too).
  */
 export function installFrameEmitter() {
-  const listeners = new Map();
-  globalThis.lynx = {
-    getJSModule: () => ({
-      addListener(event, listener) {
-        listeners.set(event, [...(listeners.get(event) || []), listener]);
-      },
-      removeListener(event, listener) {
-        listeners.set(event, (listeners.get(event) || []).filter((entry) => entry !== listener));
-      },
-    }),
-  };
+  globalThis.lynx = { getJSModule: () => emitterModule };
   return {
     /** Drives one tick now. If the handler throws, it comes straight back up here. */
     tick(frame = { timestamp: 0, delta: 16 }) {
-      for (const listener of listeners.get('webgpu:frame') || []) listener(frame);
+      emitGlobalEvent('webgpu:frame', frame);
     },
     /** Delivers any other global event native sends (`webgpu:canvaschange`, say). */
     emit(event, payload) {
-      for (const listener of listeners.get(event) || []) listener(payload);
+      emitGlobalEvent(event, payload);
     },
     uninstall() {
       delete globalThis.lynx;
