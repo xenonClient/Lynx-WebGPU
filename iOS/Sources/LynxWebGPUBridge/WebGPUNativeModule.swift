@@ -5,20 +5,20 @@ import LynxWebGPUCore
 
 /// JS's `NativeModules.WebGPU` — the entrance to the WebGPU command stream.
 ///
-/// **Threading** — Lynx calls module methods on a JS background thread, and we stay on that thread.
-/// Metal encoding does not require the main thread, so hopping to main would only contend with UI
-/// work and delay frames. (A bridge touching UIKit would have to hop the other way, but all this one
-/// does is interpret commands and encode Metal.)
+/// **Threading** — Lynx calls module methods on a JS background thread. A batch is **not run
+/// there**: `executeAsync` hands it to the host's GPU queue and returns, so the JS thread never
+/// waits for decoding, encoding or the GPU (`LynxWebGPUHost.gpuQueue`). Metal encoding does not
+/// require the main thread either — hopping there would only contend with UI work and delay frames.
 ///
-/// `execute` **returns synchronously**. One command array per frame goes in and the result comes
-/// straight back, so no callback round trip is needed.
+/// Whatever else touches the runtime and **depends on the batches recorded before it** goes through
+/// the same queue, so it lands in order: `readBuffer`, `shaderCompilationInfo`, `reset`.
 @objcMembers
 public final class WebGPUNativeModule: NSObject, LynxModule {
     public static var name: String { "WebGPU" }
 
     public static var methodLookup: [String: String] {
         [
-            "execute": NSStringFromSelector(#selector(execute(_:))),
+            "executeAsync": NSStringFromSelector(#selector(executeAsync(_:))),
             "adapterInfo": NSStringFromSelector(#selector(adapterInfo)),
             "shaderCompilationInfo": NSStringFromSelector(#selector(shaderCompilationInfo(_:))),
             "canvasInfo": NSStringFromSelector(#selector(canvasInfo(_:))),
@@ -47,13 +47,26 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
 
     // MARK: - Command execution
 
-    /// Runs one frame's worth of the command stream.
+    /// Queues batches of the command stream and **returns at once, with nothing**.
     ///
-    /// - Parameter payload: `{"commands": [{op: …}, …]}`
-    /// - Returns: `{"ok": Bool, "errors": [...], "canvases": {...}}`
-    public func execute(_ payload: [String: Any]) -> [String: Any] {
-        guard let host else { return Self.unavailable }
-        return host.runtime.execute(payload)
+    /// One call carries every batch of a frame tick; they run in array order, each on its own. What a
+    /// batch has to report comes back in the `webgpu:batchresult` global event
+    /// (`LynxWebGPUHost.reportBatch`) — one event per batch, only when there is something to report.
+    /// It returns nothing rather than a status: a returned dictionary is converted to a JS value on
+    /// the JS thread, the cost this method exists to take off it.
+    ///
+    /// - Parameter payload: `{"batches": [{"commands": [{op: …}, …], "present": Bool, "batch": Int,
+    ///   "recorder": Int, "reply": Bool}, …]}` — `batch` and `recorder` come back as the event's tags,
+    ///   `reply` asks for the event even when the batch has nothing to report.
+    public func executeAsync(_ payload: [String: Any]) {
+        guard let host else {
+            // No host means no view to send a result to either — the log is the only channel left.
+            WGPULog.bridge.error(
+                "NativeModules.WebGPU.executeAsync: the WebGPU host is not connected — check LynxWebGPU.register(in:host:) and host.attach(to:)"
+            )
+            return
+        }
+        host.executeQueued(payload)
     }
 
     /// The device info and limits `navigator.gpu.requestAdapter()` uses.
@@ -68,7 +81,8 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
         guard let handle = params["module"] as? Int else {
             return ["ok": false, "errors": [WGPUError.validation("a module handle is required").payload]]
         }
-        return host.runtime.shaderCompilationInfo(handle: handle)
+        // After the batches already queued — the module this asks about may still be in one of them.
+        return host.afterQueued { host.runtime.shaderCompilationInfo(handle: handle) }
     }
 
     /// The canvas's current pixel size. Used to compute viewport and projection matrices.
@@ -77,6 +91,8 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
         guard let identifier = params["canvas"] as? String else {
             return ["ok": false, "errors": [WGPUError.validation("a canvas name is required").payload]]
         }
+        // Not in queue order: the size is the surface's, which no batch changes — and the host has
+        // already applied a resize before it tells the shim to ask (`webgpu:canvaschange`).
         return host.runtime.canvasInfo(identifier: identifier)
     }
 
@@ -90,12 +106,14 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
             callback(["ok": false, "errors": [WGPUError.validation("a buffer handle is required").payload]])
             return
         }
-        host.runtime.readBuffer(
-            handle: handle,
-            offset: (params["offset"] as? NSNumber)?.intValue ?? 0,
-            size: (params["size"] as? NSNumber)?.intValue,
-            completion: callback
-        )
+        let offset = (params["offset"] as? NSNumber)?.intValue ?? 0
+        let size = (params["size"] as? NSNumber)?.intValue
+        let runtime = host.runtime
+        // In queue order: the shim flushes what it has recorded and then asks to read, and the read
+        // must see the buffer as those batches leave it.
+        host.enqueue {
+            runtime.readBuffer(handle: handle, offset: offset, size: size, completion: callback)
+        }
     }
 
     // MARK: - Assets
@@ -198,7 +216,8 @@ public final class WebGPUNativeModule: NSObject, LynxModule {
     /// Discards every GPU object (page exit, hot reload).
     public func reset() -> [String: Any] {
         guard let host else { return Self.unavailable }
-        host.runtime.reset()
+        // After the batches already queued, so none of them runs against the emptied runtime.
+        host.afterQueued { host.runtime.reset() }
         return ["ok": true]
     }
 

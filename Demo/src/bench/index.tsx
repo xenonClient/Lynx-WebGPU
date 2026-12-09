@@ -16,8 +16,9 @@ import '../elements.d.ts'
  *
  * - **Encoding** — the cost of JS building the payload. base64 is a per-byte loop, while an ArrayBuffer
  *   whose view covers the whole buffer is passed through as is and is effectively free.
- * - **Submission** — from a prepared payload until `execute` returns. The bridge crossing, native decoding
- *   and staging all live here. base64 hands across 33% more.
+ * - **Submission** — from a prepared payload until `executeAsync` returns: **the JS thread's share**, which
+ *   is the bridge crossing. (Native decoding and staging run on the GPU thread afterwards and are not in
+ *   this number.) base64 hands across 33% more.
  *
  * It uses no canvas — the scene measures buffer uploads only, so no surface is needed.
  */
@@ -213,7 +214,7 @@ function Bench() {
 
       {error ? <text className="status">{error}</text> : null}
       <text className="bench-foot">
-        encoding = the cost of JS building the payload · submission = until execute returns
+        encoding = the cost of JS building the payload · submission = until executeAsync returns (the bridge crossing)
         (bridge + native decoding + staging)
       </text>
     </view>

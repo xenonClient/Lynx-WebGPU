@@ -52,7 +52,7 @@ context.configure({ device, format })
 | 캔버스 얻기 | `canvas.getContext('webgpu')` | `gpu.getCanvasContext('main')` — `<webgpu-canvas canvas-id>` 이름 |
 | 프레임 루프 | `requestAnimationFrame` | `startFrameLoop(handler)` (§4) |
 | 버퍼 읽기 | `mapAsync` + `getMappedRange` | `await buffer.mapAsync()` 가 ArrayBuffer를 바로 돌려준다. **다 읽었으면 `unmap()`** — 매핑 중인 버퍼는 브라우저와 마찬가지로 큐 작업에서 거부된다 |
-| 오류 | `pushErrorScope` / `uncapturederror` | `device.onError()` + `submit()` 반환의 `errors` |
+| 오류 | `pushErrorScope` / `uncapturederror` | 같다 + `device.onError()`. **`submit()` 뒤에 늦게 온다** (배치가 큐에서 실행된 뒤) |
 | 캔버스 크기 | `canvas.width/height` | `context.getSize()` — **매 프레임 읽는다** (캐시 읽기라 왕복이 없다, §6) |
 | 애셋 가져오기 | `fetch()` / `<img>` | `await loadAsset(name)` → `ArrayBuffer` (등록 이름·파일 경로·번들 상대 경로 — 해석은 호스트의 `assetProvider`가 정한다) |
 | 이미지 → 텍스처 | `createImageBitmap(blob)` + `copyExternalImageToTexture` | **같은 모양이다.** 소스는 이미지 바이트나 애셋 이름이고, 디코딩은 네이티브가 한다 (`docs/WEBGPU-API.md` §3) |
@@ -92,16 +92,21 @@ ReactLynx라면 `useEffect`의 정리 함수에서 부를 것.
 - 핸들러 안에서 자기나 다른 구독을 `stop()`하면 그 틱에서 아직 안 불린 쪽은 불리지 않는다.
   핸들러 안에서 새로 구독하면 다음 틱부터 불린다 (rAF와 같다).
 
-## 5. 성능 — 프레임당 브리지 왕복 1회
+## 5. 성능 — 프레임당 브리지 횡단을 줄인다
 
-이 구현의 핵심 계약은 **`queue.submit()`이 한 프레임의 모든 명령을 한 번에 넘긴다**는 것이다.
-그 계약을 깨는 호출은 프레임 안에서 피한다:
+이 구현의 핵심 계약은 **`queue.submit()`이 쌓인 명령을 한 번에 넘긴다**는 것이다. 넘긴 배치는
+네이티브의 GPU 스레드에서 실행되고 **JS는 그것을 기다리지 않는다** (`docs/ARCHITECTURE.md` §3) —
+그래서 `submit()`은 아무것도 돌려주지 않고, 오류는 나중에 `uncapturederror`/`onError`로 온다.
+JS 스레드가 치르는 것은 명령을 네이티브로 옮기는 변환 비용이고, 그것은 명령 수에 비례한다.
+**프레임 루프 안에서는 `submit()`을 여러 번 불러도 브리지를 한 번만 건넌다** — shim이 틱의 배치를
+모아 틱 끝에 한 번에 넘긴다 (three.js처럼 패스마다 제출하는 라이브러리가 그 덕을 본다). 그 묶음을
+깨는 것이 결과를 기다려야 하는 호출이다. 프레임 안에서 피한다:
 
 | 프레임 안에서 피할 것 | 이유 | 대안 |
 |---|---|---|
 | `buffer.mapAsync()` | GPU 완료를 기다린다 | 결과가 필요한 프레임에만 |
-| `device.popErrorScope()` | 결과를 받으려고 즉시 제출한다 | 초기화·진단에서. **여는 쪽(`pushErrorScope`)은 기록만 하므로 프레임 안에서 써도 된다** |
-| ↳ | 왕복이 느는 것뿐이고 **프레임을 깨지는 않는다** — `popErrorScope`·`mapAsync`의 중간 제출은 `present: false`로 표시되어 스왑체인 텍스처를 present하지 않고 프레임 핸들도 만료시키지 않는다. present는 `queue.submit()`에서만 일어나므로, 중간 제출 뒤에도 `getCurrentTexture()`로 얻은 뷰를 계속 쓸 수 있다 (**중간 배치가 `writeBuffer` 등으로 GPU 작업을 만들어도** 그렇다) | |
+| `device.popErrorScope()` | 결과를 받으려고 즉시 제출하고(모아 둔 배치도 그 자리에서 나간다), 네이티브가 결과 이벤트를 하나 보낸다 | 초기화·진단에서. **여는 쪽(`pushErrorScope`)은 기록만 하므로 프레임 안에서 써도 된다** |
+| ↳ | 횡단이 느는 것뿐이고 **프레임을 깨지는 않는다** — `popErrorScope`·`mapAsync`의 중간 제출은 `present: false`로 표시되어 스왑체인 텍스처를 present하지 않고 프레임 핸들도 만료시키지 않는다. present는 `queue.submit()`에서만 일어나므로, 중간 제출 뒤에도 `getCurrentTexture()`로 얻은 뷰를 계속 쓸 수 있다 (**중간 배치가 `writeBuffer` 등으로 GPU 작업을 만들어도** 그렇다) | |
 | `gpu.requestAdapter()` | 동기 네이티브 호출 | 초기화에서 1회 |
 | `device.createRenderPipeline()` | 셰이더 컴파일이 붙는다 | 초기화에서 1회 |
 
@@ -112,7 +117,7 @@ ReactLynx라면 `useEffect`의 정리 함수에서 부를 것.
 `drawIndirect`/`drawIndexedIndirect`/`dispatchWorkgroupsIndirect`(핸들과 오프셋만 싣는다 —
 드로우 인자는 GPU 버퍼 안에 있으므로 CPU가 읽지 않는다),
 그리고 `context.getSize()`/`getCurrentTexture()` — 앞의 것들은 JS 배열에 push만 하고
-submit에서 한 번에 나가고, 크기는 **제출 응답으로 갱신되는 캐시**를 읽는다.
+submit에서 한 번에 나가고, 크기는 **캐시**를 읽는다 (캔버스가 바뀌면 네이티브가 알려 비운다).
 동기 조회는 캐시가 비었을 때만 한다 — `configure` 직후 한 번, 그리고 캔버스가 바뀔 때마다 한 번이다
 (§6).
 
@@ -122,7 +127,9 @@ submit에서 한 번에 나가고, 크기는 **제출 응답으로 갱신되는 
 문자열 인코딩이 없으므로 팽창도 인코딩 루프도 없다 — `writeBuffer`/`writeTexture`/`mapAsync`
 모두 같다. `writeTexture`/`writeBuffer`는 GPU 완주를 기다리지 않고 큐 순서를 탄다.
 
-데모 `bench` 씬으로 잰 업로드 비용 (Apple Silicon, 페이로드를 만드는 비용 + `execute` 왕복):
+데모 `bench` 씬으로 잰 업로드 비용 (Apple Silicon, 페이로드를 만드는 비용 + 브리지 호출. **배치를
+큐에 넣기 전, 동기 `execute` 시절에 잰 값이다** — 지금 이 씬의 "제출"은 JS 스레드 몫(브리지 횡단)만
+잰다. 다시 재지 않았다):
 
 | 페이로드 | 비용 | 60fps 프레임 예산(16.7ms) 대비 |
 |---|---|---|
@@ -231,8 +238,10 @@ device.queue.writeBuffer(uniformBuffer, 0, data)
 
 새는지 감시하는 장치가 둘 있다:
 
-- `submit()` 반환값의 `objects` — 네이티브에 살아 있는 객체 수다. 프레임을 거듭해도
-  일정해야 정상이고, 계속 늘면 어딘가에서 destroy를 빼먹은 것이다.
+- `device.liveObjectCount` — 네이티브에 살아 있는 객체 수다 (이 구현의 확장). 프레임을 거듭해도
+  일정해야 정상이고, 계속 늘면 어딘가에서 destroy를 빼먹은 것이다. **마지막으로 온 배치 결과**의
+  값이고 깨끗한 배치는 결과를 보내지 않으므로, 새 값을 보려면 `await device.queue.onSubmittedWorkDone()`
+  뒤에 읽는다 (데모 `dynamic` 씬이 120프레임마다 그렇게 한다).
 - 네이티브 로그 — 4096개를 넘으면 (이후 두 배마다) `Registry` 카테고리로 경고를 남긴다.
 
 엔진이 `FinalizationRegistry`를 지원하면 GC로 사라진 래퍼의 destroy를 자동으로 끼워 넣는

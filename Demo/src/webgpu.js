@@ -3,7 +3,9 @@
  *
  * It keeps the same object graph as browser WebGPU on the JS side, but actual calls are **only recorded as
  * commands** and sent to native in one go at `queue.submit()`. Handles (ids) are issued by JS, so object
- * creation does not wait for a native round trip — the bridge crossings per frame are fixed at one.
+ * creation does not wait for a native round trip, and a submitted batch is **queued** on the host's GPU
+ * thread: this thread does not wait for it to run. What a batch has to report comes back later in the
+ * `webgpu:batchresult` event (see "Batch results" below).
  *
  * See docs/ARCHITECTURE.md §3 for the design and docs/WEBGPU-API.md for the supported surface.
  */
@@ -227,9 +229,9 @@ function preferredCanvasFormat() {
 /**
  * canvasId → `{width, height}` (in pixels).
  *
- * `execute`'s response refreshes `canvases` **on every submission**, so reading the size inside a frame
- * causes no synchronous native round trip. A synchronous query (`canvasInfo`) happens only when the cache
- * is empty: the first query right after `configure`, and the first one after native reported that the
+ * Reading the size inside a frame causes no synchronous native round trip. A batch result carries the
+ * measured size of a canvas whenever it differs from the last one reported (`applyCanvasReports`), and a
+ * synchronous query (`canvasInfo`) happens only when the cache is empty: the first query right after `configure`, and the first one after native reported that the
  * canvas's surface changed (`webgpu:canvaschange` — see `handleCanvasChange`).
  */
 /**
@@ -379,6 +381,9 @@ function endFrameTick() {
     framePresentDebt.clear();
     for (const recorder of owing) recorder.flush(true, { presentOnly: true });
   }
+  // The frame's batches cross the bridge here, together — a tick that presented nothing (a frame of
+  // internal submissions only) still has to send what it gathered.
+  dispatchGatheredBatches();
   acknowledgeFrameTick();
 }
 
@@ -445,12 +450,14 @@ const CANVAS_CHANGE_EVENT = 'webgpu:canvaschange';
  * Drops what was cached about a canvas whose surface changed, so the next `getSize()` /
  * `getCurrentTexture()` asks native again.
  *
- * Without it the cache is corrected only by the **response** of a submission — one frame too late. That
- * frame is built for the old size (a depth texture of the old size next to a canvas texture of the new
+ * Without it the cache is corrected only by the **result** of a batch (`webgpu:batchresult`) — at least one
+ * frame too late. That frame is built for the old size (a depth texture of the old size next to a canvas texture of the new
  * one), the backend rejects its render pass, and the canvas shows nothing for it.
  *
- * The size itself is not in the event: it is read back through `canvasInfo`, the same measurement the
- * submission response reports, so the two can never disagree. That is one synchronous query per change.
+ * The size itself is not in the event: it is read back through `canvasInfo`, the same measurement a batch
+ * result reports, so the two can never disagree. That is one synchronous query per change — and native
+ * answers it **at once, not in queue order**: the size is the surface's, which no batch changes, and the
+ * host has already applied the resize before it sends this event.
  *
  * @param {{canvas?: string} | undefined} event
  * @returns {void}
@@ -467,8 +474,7 @@ function handleCanvasChange(event) {
 /**
  * Starts listening for `webgpu:canvaschange` — called as each canvas context is made, so it reaches code
  * that never runs a frame loop too. The listener stays for the life of the page (a context is never
- * discarded either). Where there is no emitter (a test runner, an old host) nothing is registered and the
- * cache keeps being corrected by submission responses alone, as before.
+ * discarded either). Where there is no emitter (a test runner) nothing is registered.
  *
  * @returns {void}
  */
@@ -585,8 +591,190 @@ function snapshotValue(value) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Batch results
+// ---------------------------------------------------------------------------
+//
+// A batch is **queued**: `NativeModules.WebGPU.executeAsync` hands it to the host's GPU thread and returns at
+// once, with nothing. The JS thread does not wait for decoding, validation, encoding or the GPU submission
+// (`docs/ARCHITECTURE.md` §3). What a batch has to say — errors no scope caught, the results of the error
+// scopes it popped, a canvas whose size changed — comes back later in the `webgpu:batchresult` global event,
+// and **only when there is something to say**: a clean batch costs no crossing back.
+
+/** Batch numbers — what pairs a `webgpu:batchresult` event with the Promises that batch owes. */
+let nextBatchSerial = 1;
+
+/** Recorder numbers — a batch names its recorder so its late errors reach that device's handlers. */
+let nextRecorderSerial = 1;
+
+/**
+ * Recorder number → recorder. A recorder lives as long as its device, which is as long as the page.
+ * @type {Map<number, Recorder>}
+ */
+const recorders = new Map();
+
+/**
+ * Batch number → the `popErrorScope()` Promises that batch owes, in pop order.
+ * @type {Map<number, {resolve: (error: WGPUError | null) => void, reject: (reason: Error) => void}[]>}
+ */
+const waitingErrorScopes = new Map();
+
+/**
+ * Batch number → what to call once that batch has run natively (`queue.onSubmittedWorkDone()`).
+ * @type {Map<number, () => void>}
+ */
+const waitingBatches = new Map();
+
+/**
+ * Batches recorded and not yet handed to native — **the batches of one frame tick cross the bridge together**.
+ *
+ * A multi-pass frame submits many times (three.js submits once per render pass), and each bridge call has a
+ * fixed price on this thread whatever it carries: the call itself, and waking the host's GPU thread, which on
+ * a device with few fast cores can take this thread's core from it. Measured on a Snapdragon 695 with 18
+ * batches a frame: 10 ms of a 33 ms frame went to the 18 calls. So inside a tick a batch is only gathered
+ * here, and the tick's end hands them all over in one call (`endFrameTick`).
+ *
+ * **They stay separate batches, in order** — native runs them one after another exactly as if each had
+ * crossed alone, so the stream's ordering contract (a batch = its queue writes + one submit) is untouched.
+ *
+ * A batch something waits on (`reply`) is not held back, and takes everything gathered before it along.
+ * Anything else native must see in order (`readBuffer`, `shaderCompilationInfo`) calls
+ * `dispatchGatheredBatches()` first.
+ *
+ * @type {WGPUBatchRequest[]}
+ */
+let gatheredBatches = [];
+
+/**
+ * Hands the gathered batches to native in one bridge call. Does nothing when there are none.
+ *
+ * When the call itself fails, every Promise waiting on one of those batches is settled (otherwise they stay
+ * pending forever and the next pop takes a stale resolver, so **the indices go out of step**) and each
+ * recorder involved hears of it once.
+ *
+ * @returns {void}
+ */
+function dispatchGatheredBatches() {
+  if (gatheredBatches.length === 0) return;
+  const batches = gatheredBatches;
+  gatheredBatches = [];
+  try {
+    nativeModule().executeAsync({ batches });
+  } catch (error) {
+    const message = `native execution failed: ${(error && /** @type {Error} */ (error).message) || error}`;
+    /** @type {Set<number>} */
+    const failed = new Set();
+    for (const entry of batches) {
+      const waiting = waitingErrorScopes.get(entry.batch);
+      if (waiting) {
+        waitingErrorScopes.delete(entry.batch);
+        Recorder.settle(waiting, []);
+      }
+      const done = waitingBatches.get(entry.batch);
+      if (done) {
+        waitingBatches.delete(entry.batch);
+        done();
+      }
+      failed.add(entry.recorder);
+    }
+    for (const serial of failed) {
+      const recorder = recorders.get(serial);
+      if (recorder) recorder.report([{ kind: 'backend', message }]);
+      else console.error(`[WebGPU:backend] ${message}`);
+    }
+  }
+}
+
+/** The global event the host sends when a batch has something to report. */
+const BATCH_RESULT_EVENT = 'webgpu:batchresult';
+
+/** Whether the `webgpu:batchresult` listener is registered — once per page. */
+let listeningForBatchResults = false;
+
+/**
+ * Stores the canvas sizes native measured and expires the current texture of a canvas whose size changed
+ * (the spec expires it **on a resize too** — pointing at a drawable whose size changed with the old texture
+ * makes the next pass draw at the wrong size).
+ *
+ * @param {Record<string, {width: number, height: number}>} canvases
+ * @returns {void}
+ */
+function applyCanvasReports(canvases) {
+  for (const canvasId in canvases) {
+    const info = canvases[canvasId];
+    if (!info || typeof info.width !== 'number') continue;
+    canvasSizeCache.set(canvasId, { width: info.width, height: info.height });
+    const context = canvasContexts.get(canvasId);
+    if (context && context._currentSize
+        && (context._currentSize.width !== info.width || context._currentSize.height !== info.height)) {
+      context._expireCurrentTexture();
+    }
+  }
+}
+
+/**
+ * What a batch had to report, some time after it was queued (`docs/COMMAND-STREAM.md` §2).
+ *
+ * @param {WGPUBatchResultEvent | undefined} event
+ * @returns {void}
+ */
+function handleBatchResult(event) {
+  if (!event || typeof event.batch !== 'number') return;
+  const waiting = waitingErrorScopes.get(event.batch);
+  if (waiting) {
+    waitingErrorScopes.delete(event.batch);
+    Recorder.settle(waiting, event.errorScopes || []);
+  }
+  if (event.canvases) applyCanvasReports(event.canvases);
+  const recorder = typeof event.recorder === 'number' ? recorders.get(event.recorder) : undefined;
+  if (recorder && typeof event.objects === 'number') recorder.liveObjects = event.objects;
+  const done = waitingBatches.get(event.batch);
+  if (done) {
+    waitingBatches.delete(event.batch);
+    done();
+  }
+  if (event.errors && event.errors.length > 0) {
+    if (recorder) {
+      recorder.report(event.errors);
+    } else {
+      // No error may vanish silently — a recorder this page does not know still gets its errors logged.
+      for (const error of event.errors) {
+        console.error(`[WebGPU:${error.kind}] ${error.path ? error.path + ' — ' : ''}${error.message}`);
+      }
+    }
+  }
+}
+
+/**
+ * Starts listening for `webgpu:batchresult` — at the first batch, and once: the listener stays for the life
+ * of the page. Where there is no emitter yet nothing is registered and the next batch tries again.
+ *
+ * @returns {void}
+ */
+function listenForBatchResults() {
+  if (listeningForBatchResults) return;
+  try {
+    const emitter = typeof lynx !== 'undefined' && lynx ? lynx.getJSModule('GlobalEventEmitter') : null;
+    if (emitter) {
+      emitter.addListener(BATCH_RESULT_EVENT, handleBatchResult);
+      listeningForBatchResults = true;
+    }
+  } catch (error) {
+    // No emitter — see above.
+  }
+}
+
 class Recorder {
   constructor() {
+    /** This recorder's number in `recorders` — every batch carries it (see `handleBatchResult`). */
+    this.serial = nextRecorderSerial++;
+    recorders.set(this.serial, this);
+    /**
+     * The number of GPU objects alive natively, as of the last batch result this recorder received
+     * (`GPUDevice.liveObjectCount`). Undefined until one arrives.
+     * @type {number | undefined}
+     */
+    this.liveObjects = undefined;
     /** @type {GPUCommand[]} */
     this.pending = [];
     /** @type {((error: WGPUError, text: string) => void)[]} */
@@ -627,7 +815,14 @@ class Recorder {
   }
 
   /**
-   * Hands the accumulated commands to native. If there is nothing to run, it does nothing.
+   * Queues the accumulated commands on the host's GPU thread. If there is nothing to run, it does nothing.
+   *
+   * **It does not wait for the batch to run** and so returns nothing: errors, error scope results and a
+   * changed canvas size arrive later through `handleBatchResult`. Batches run in the order they were
+   * queued, so everything recorded before this call takes effect before everything recorded after it.
+   *
+   * **Inside a frame tick the batch does not cross the bridge here** — it is gathered and the tick's end
+   * hands the frame's batches over in one call (`gatheredBatches`).
    *
    * `present: false` marks **an internal mid-frame submission** (a batch flushed early so `popErrorScope`
    * or `mapAsync` can get a result). Native commits the batch but defers the drawable present and the
@@ -638,58 +833,46 @@ class Recorder {
    * browser presents at the end of a task. A deferred present goes out from `endFrameTick()` at tick end.
    *
    * @param {boolean} [present] whether this batch is a frame submission (true by default)
-   * @param {{presentOnly?: boolean}} [options] `presentOnly` is the wrap-up call at tick end —
-   *   it sends a batch even with no commands, to **push the drawable out.**
-   * @returns {WGPUExecuteResult}
+   * @param {{presentOnly?: boolean, done?: () => void}} [options] `presentOnly` is the wrap-up call at
+   *   tick end — it sends a batch even with no commands, to **push the drawable out.** `done` is called
+   *   once native has run this batch (and so every batch before it); it sends a batch even with no
+   *   commands too, and is called at once where no result can come back (no event emitter).
+   * @returns {void}
    */
   flush(present = true, options) {
     const presentOnly = !!(options && options.presentOnly);
+    const done = options && options.done;
     // A frame submission inside a tick defers its present to the tick's end. An internal submission (present=false) is unchanged.
     if (present && !presentOnly && frameTickDepth > 0) {
       framePresentDebt.add(this);
       present = false;
     }
-    if (this.pending.length === 0 && !presentOnly) {
+    if (this.pending.length === 0 && !presentOnly && !done) {
       this.settleErrorScopes([]);
-      return { ok: true, commandCount: 0 };
+      return;
     }
     const commands = this.pending;
     this.pending = [];
-    /** @type {WGPUExecuteResult} */
-    let result;
-    try {
-      result = /** @type {WGPUExecuteResult} */ (nativeModule().execute({ commands, present }) || {});
-    } catch (error) {
-      // Even when the bridge call itself fails, waiting Promises must be resolved. Otherwise they stay
-      // pending forever, initialization diagnostics hang, and the next pop takes a stale resolver so
-      // **the indices go out of step**.
-      this.settleErrorScopes([]);
-      this.report([{ kind: 'backend', message: `native execution failed: ${(error && /** @type {Error} */ (error).message) || error}` }]);
-      return { ok: false, commandCount: commands.length };
-    }
-    this.settleErrorScopes(result.errorScopes || []);
-    if (result.canvases) {
-      for (const canvasId in result.canvases) {
-        const info = result.canvases[canvasId];
-        if (info && typeof info.width === 'number') {
-          canvasSizeCache.set(canvasId, { width: info.width, height: info.height });
-          // The spec expires the current texture **on a resize too** — pointing at a drawable whose size
-          // changed with the old texture makes the next pass draw at the wrong size.
-          const context = canvasContexts.get(canvasId);
-          if (context && context._currentSize
-              && (context._currentSize.width !== info.width
-                  || context._currentSize.height !== info.height)) {
-            context._expireCurrentTexture();
-          }
-        }
-      }
-    }
+    const batch = nextBatchSerial++;
+    listenForBatchResults();
+    // What waits on this batch is filed **before** the call: a host may answer before it returns.
+    const waiting = this.pendingErrorScopes;
+    this.pendingErrorScopes = [];
+    // With no channel back, waiting for the answer would wait forever.
+    const awaited = done && listeningForBatchResults ? done : undefined;
+    // A clean batch answers nothing, so a batch something waits on asks for its answer.
+    const reply = waiting.length > 0 || !!awaited;
+    if (waiting.length > 0) waitingErrorScopes.set(batch, waiting);
+    if (awaited) waitingBatches.set(batch, awaited);
+    gatheredBatches.push({ commands, present, batch, recorder: this.serial, reply });
+    // Inside a frame tick the batch waits for the tick's end and crosses with the rest of the frame
+    // (`gatheredBatches`) — unless something waits on its answer, which must not wait a frame for it.
+    if (frameTickDepth === 0 || reply) dispatchGatheredBatches();
     // This is where the spec's "presentation" calls "Expire the current texture".
     if (present) {
       for (const context of canvasContexts.values()) context._expireCurrentTexture();
     }
-    if (result.ok === false) this.report(result.errors || []);
-    return result;
+    if (done && !awaited) done();
   }
 
   /**
@@ -727,6 +910,17 @@ class Recorder {
     if (this.pendingErrorScopes.length === 0) return;
     const waiting = this.pendingErrorScopes;
     this.pendingErrorScopes = [];
+    Recorder.settle(waiting, popped);
+  }
+
+  /**
+   * Pairs waiting `popErrorScope()` Promises with native's results, in order (see `settleErrorScopes`).
+   *
+   * @param {{resolve: (error: WGPUError | null) => void, reject: (reason: Error) => void}[]} waiting
+   * @param {(WGPUError | {rejected: true} | null)[]} popped
+   * @returns {void}
+   */
+  static settle(waiting, popped) {
     waiting.forEach((settle, index) => {
       const slot = popped[index];
       if (slot && /** @type {{rejected?: boolean}} */ (slot).rejected) {
@@ -1010,6 +1204,8 @@ class GPUBuffer extends GPUObjectBase {
       throw new OperationError('mapAsync(GPUMapMode.READ) cannot map a MAP_WRITE buffer (use GPUMapMode.WRITE)');
     }
     this._recorder.flush(false);
+    // The read is answered in queue order — everything recorded so far must be in the queue before it.
+    dispatchGatheredBatches();
     this._mapPending = true;
     const result = await /** @type {Promise<WGPUReadBufferResult | undefined>} */ (
       new Promise((resolve) => {
@@ -1095,6 +1291,7 @@ class GPUShaderModule extends GPUObjectBase {
   async getCompilationInfo() {
     // If there are unsent commands, this module is not in native yet — flush first (a mid-frame submission).
     this._recorder.flush(false);
+    dispatchGatheredBatches();
     const result = nativeModule().shaderCompilationInfo({ module: this.id });
     if (!result || result.ok === false) {
       this._recorder.report((result && result.errors) || []);
@@ -1904,26 +2101,34 @@ class GPUQueue {
 
   /**
    * Merges the commands the encoders gathered into the stream and sends them to native **in one go**.
+   *
+   * Returns nothing, as in the spec: the batch is queued and runs after this call has returned. A failure
+   * reaches the error scope open around it (`popErrorScope()`) or the `uncapturederror` event.
    * @param {GPUCommandBuffer[]} commandBuffers
-   * @returns {WGPUExecuteResult}
+   * @returns {void}
    */
   submit(commandBuffers) {
     for (const commandBuffer of commandBuffers || []) {
       for (const command of commandBuffer.commands) this._recorder.push(command);
     }
-    return this._recorder.flush();
+    this._recorder.flush();
   }
 
   /**
-   * **Resolves once the work has been handed to native, not when the GPU finishes it.** The command
-   * stream has no completion channel (`docs/COMMAND-STREAM.md`), so code pacing readbacks or frames
-   * on this promise runs earlier than in a browser — `mapAsync()` is the call that does wait for the
-   * GPU (`docs/WEBGPU-API.md` §8).
+   * **Resolves once native has run everything submitted so far, not when the GPU finishes it.** The
+   * batches are queued (`submit()` does not wait for them); this sends what is still pending and waits
+   * for native to report that batch done — which, the queue being in order, means every batch before it
+   * has run too. The command stream has no GPU completion channel (`docs/COMMAND-STREAM.md`), so code
+   * pacing readbacks on this promise still runs earlier than in a browser — `mapAsync()` is the call
+   * that does wait for the GPU (`docs/WEBGPU-API.md` §8).
+   *
+   * `GPUDevice.liveObjectCount` is fresh when this resolves.
    * @returns {Promise<void>}
    */
   onSubmittedWorkDone() {
-    this._recorder.flush();
-    return Promise.resolve();
+    return new Promise((resolve) => {
+      this._recorder.flush(true, { done: () => resolve() });
+    });
   }
 }
 
@@ -1981,6 +2186,20 @@ class GPUDevice {
     activeRecorder = this._recorder;
     this._recorder.uncapturedDispatch = (error) => this._dispatchUncaptured(error);
     this.queue = new GPUQueue(this);
+  }
+
+  /**
+   * The number of GPU objects alive natively — an extension of this implementation, for watching for a
+   * missing `destroy()`: a count that keeps growing across frames is a leak (`docs/JS-AUTHORING.md` §8).
+   *
+   * It is the count as of **the last batch result native sent**, and native sends one only when a batch
+   * has something to report. To read a fresh value, wait for `queue.onSubmittedWorkDone()` first.
+   * Undefined until the first result arrives.
+   *
+   * @returns {number | undefined}
+   */
+  get liveObjectCount() {
+    return this._recorder.liveObjects;
   }
 
   /**
@@ -2220,9 +2439,9 @@ class GPUDevice {
   /**
    * The asynchronous form of `createRenderPipeline` — it reports failure **as a rejection rather than an exception**.
    *
-   * The synchronous form only records a command, so a failure arrives late, in the next `submit()`'s error
-   * array. This one wraps the creation command in error scopes, submits immediately, and resolves the
-   * Promise from the result. So **you learn right there whether this pipeline is usable** (shader translation failures included).
+   * The synchronous form only records a command, so a failure arrives late, as an uncaptured error after the
+   * next `submit()`. This one wraps the creation command in error scopes, submits immediately, and resolves
+   * the Promise from the result. So **you learn right there whether this pipeline is usable** (shader translation failures included).
    *
    * The price is one round trip — an API meant for initialization paths (`docs/JS-AUTHORING.md` §5).
    *
@@ -2329,9 +2548,14 @@ class GPUDevice {
     // As things stand `flush()` resolves the scopes however it ends (success or failure), so nothing gets
     // this far. It stays only as a last safety net.
     this._recorder.settleErrorScopes([]);
+    // Batches already queued still run and may still report: their scope Promises settle from the result
+    // as usual, and an error arriving for this recorder from now on is logged instead of dispatched.
+    recorders.delete(this._recorder.serial);
     this._resolveLost({ reason: 'destroyed', message: 'GPUDevice.destroy() was called' });
     if (siblings.size === 0) {
       canvasSizeCache.clear();
+      // Native resets after the batches already queued — what is still gathered here must be among them.
+      dispatchGatheredBatches();
       this._runtime.reset();
     }
   }
@@ -2435,7 +2659,7 @@ class GPUCanvasContext {
       colorSpace: configuration.colorSpace,
       toneMapping: configuration.toneMapping,
     });
-    // The size is cached ahead of time — after this the submission response refreshes it, so in practice this is the only synchronous query.
+    // The size is cached ahead of time — after this `webgpu:canvaschange` and the batch results keep it right, so in practice this is the only synchronous query.
     this._fetchSize();
   }
 
@@ -2510,13 +2734,10 @@ class GPUCanvasContext {
   /**
    * The canvas's current pixel size.
    *
-   * It reads a cache refreshed by the submission (`submit`) response, so calling it inside a frame costs no
-   * round trip — **call it every frame** rather than keeping the answer. A resize empties the cache (native
-   * reports it with `webgpu:canvaschange`), so the first call after one asks native and is already right.
-   * While the canvas has no surface under it (before layout, or with the app off screen) the size is 0×0.
-   *
-   * On a host that does not send that event the cache is corrected by the next submission response only,
-   * so the answer can be one frame stale there.
+   * It reads a cache, so calling it inside a frame costs no round trip — **call it every frame** rather than
+   * keeping the answer. A resize empties the cache (native reports it with `webgpu:canvaschange`), so the
+   * first call after one asks native and is already right. While the canvas has no surface under it (before
+   * layout, or with the app off screen) the size is 0×0.
    *
    * @returns {{width: number, height: number}}
    */
