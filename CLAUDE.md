@@ -41,7 +41,7 @@ arch -arm64 xcodebuild -workspace iOS/LynxWebGPUDemo.xcworkspace -scheme DawnChe
 xcrun simctl launch <device> org.lynxwebgpu.dawndemo -demo triangle   # DawnDemo 스킴 빌드 후 화면 확인
 
 # JS 클라이언트(shim) — 런타임 의존성 0. TypeScript는 **검사·선언 생성 전용**이다 (빌드 산출물 없음)
-cd JS && npm test            # node 내장 러너, 184개
+cd JS && npm test            # node 내장 러너, 185개
 cd JS && npm run typecheck   # JSDoc 기준 타입 검사 (tsc --noEmit)
 cd JS && npm run types       # webgpu.d.ts 를 JSDoc에서 다시 생성
 
@@ -72,8 +72,8 @@ cd Demo && mise exec -- npm run sync
 LYNXWEBGPU_WGSL_CORPUS=/path/to/webgpu-samples/sample swift test --filter SampleCorpus
 
 # Android (docs/ANDROID.md §4) — 명령은 Android/ 에서 돌린다
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 205개 — 호스트 JVM, 에뮬레이터 불필요
-cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 19개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 213개 — 호스트 JVM, 에뮬레이터 불필요
+cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 실제 런타임 25개 (적합성 31검사 포함) — 에뮬레이터/기기 필요
 adb logcat -d -s WebGPUConformance                              # 검사별 결과
 cd Android && ./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n org.lynxwebgpu.android.demo/.DemoActivity --es demo triangle   # 씬 바로 진입
