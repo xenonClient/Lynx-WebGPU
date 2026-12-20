@@ -99,17 +99,29 @@ interface WebGPURuntime {
     )
 
     /**
-     * `importSharedTexture()` — a process-wide shared texture registered under a JS-issued handle.
+     * `importSharedTexture()` — registers a **shared texture** under a JS-issued handle.
      *
-     * Sharing GPU memory across contexts is a backend's own feature, so a runtime without it answers
-     * `unsupported` — which is what this default does. **The Android runtime has no shared textures
-     * yet**: a bundle that calls it gets a clean rejection and should load the image with
-     * `createImageBitmap` + `copyExternalImageToTexture` instead.
+     * The image is decoded and uploaded once per (device, `request.key`) and the same GPU texture is
+     * handed to every request on that device that asks for the key (see `WGPUSharedTextureRequest`
+     * for the key contract). The texture is `rgba8unorm`, alpha **premultiplied**, usage
+     * `TEXTURE_BINDING | COPY_SRC`, and **read-only** — writes to it are rejected.
      *
-     * @param params the NativeModule's params as sent by JS (`{id, key, url, resizeWidth?, …}`).
+     * The handle owns only its own reference: `destroy` and `reset` (`device.destroy()`) release it,
+     * and the texture lives on while another handle still holds it.
+     *
+     * `request.name` goes through `provider` on **every** call, cache hit or not — the provider's
+     * access scope must hold for a texture that is already there.
+     *
+     * A runtime without shared textures answers `unsupported`, which is what this default does. The
+     * runtime this library ships has them (`WGPUBackendEngine.importSharedTexture` — where "per
+     * device" means per runtime on Android, and why).
+     *
+     * @param completion `{"ok": true, "width": Int, "height": Int, "format": String}` or
+     *   `{"ok": false, "errors": [...]}` — exactly once.
      */
     fun importSharedTexture(
-        params: Map<String, Any?>,
+        handle: Long,
+        request: WGPUSharedTextureRequest,
         provider: WGPUAssetProvider?,
         completion: (Map<String, Any?>) -> Unit,
     ) {

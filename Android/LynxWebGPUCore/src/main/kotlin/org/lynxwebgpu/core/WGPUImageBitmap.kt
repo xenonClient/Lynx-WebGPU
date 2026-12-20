@@ -58,6 +58,31 @@ class WGPUImageBitmapObject(
 interface WGPUImageDecoding {
     /** Returns an RGBA8 image. Throws `WGPUError.validation` when the bytes cannot be decoded. */
     fun decode(data: ByteArray, options: WGPUImageDecodeOptions): WGPUImageBitmapObject
+
+    /**
+     * The image's pixel size (`width`, `height`) — what `importSharedTexture` derives its target size
+     * from, **before** anything is decoded at a size nobody asked for. Throws `WGPUError.validation`
+     * when the bytes are not an image.
+     *
+     * A decoder should read it from the header. This default decodes the whole image to find out —
+     * correct, and as expensive as that sounds.
+     */
+    fun pixelSize(data: ByteArray): WGPUExtent3D {
+        val decoded = decode(data, WGPUImageDecodeOptions())
+        return WGPUExtent3D(decoded.width, decoded.height)
+    }
+
+    /**
+     * Decodes for `importSharedTexture`: an RGBA8 image of exactly `width`×`height`, alpha
+     * **premultiplied**, the first row first, no EXIF orientation applied.
+     *
+     * A decoder should decode **straight to (about) the target size**, so a large source asked for at
+     * a fraction of its size never exists at full size in memory — unlike [decode], this path has no
+     * cap on the source's size, only on the target's (the caller checks it). This default goes
+     * through [decode] and pays for the full-size image.
+     */
+    fun decodeAtSize(data: ByteArray, width: Long, height: Long): WGPUImageBitmapObject =
+        decode(data, WGPUImageDecodeOptions(premultiplyAlpha = true, resizeWidth = width, resizeHeight = height))
 }
 
 /**

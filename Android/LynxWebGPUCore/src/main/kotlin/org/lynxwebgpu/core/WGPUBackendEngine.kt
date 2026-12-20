@@ -31,7 +31,7 @@ import kotlin.concurrent.withLock
  *
  * The Kotlin counterpart of iOS's `WGPUBackendEngine`
  * (`iOS/Sources/LynxWebGPUCore/WGPUBackendEngine.swift`). Function names, state names and error text
- * are kept the same so the two can be read side by side when an op is added. Five things differ:
+ * are kept the same so the two can be read side by side when an op is added. Six things differ:
  *
  * ## 1. It assumes a backend that validates natively
  *
@@ -79,10 +79,19 @@ import kotlin.concurrent.withLock
  * reaches the backend — a page being torn down keeps calling for a while. On iOS a queued batch
  * simply keeps the backend alive.
  *
+ * ## 6. Shared textures are shared inside one engine
+ *
+ * iOS's engine only registers a shared texture (`registerSharedTexture`); the cache behind
+ * `importSharedTexture` is its Metal runtime's, process-wide, one texture per (device, key). Here a
+ * runtime owns its device and nothing reaches that device except through this engine's lock, so the
+ * table is the engine's own and a key is shared between the handles of one runtime — see the
+ * `importSharedTexture` section.
+ *
  * @param frameCoordinator In-flight frame accounting — present timing and saturation.
  *   Backend-independent policy, so the engine drives it.
- * @param imageDecoder What expands encoded images for `decodeImage` (iOS calls ImageIO directly; this
- *   module cannot see a platform decoder). Without one, `decodeImage` answers `unsupported`.
+ * @param imageDecoder What expands encoded images for `decodeImage` and `importSharedTexture` (iOS
+ *   calls ImageIO directly; this module cannot see a platform decoder). Without one, both answer
+ *   `unsupported`.
  * @param backgroundExecutor Where images are decoded — anything but the calling thread.
  * @throws IllegalArgumentException when the backend does not validate natively or has no native
  *   render bundles.
@@ -1306,12 +1315,14 @@ class WGPUBackendEngine(
         validateTextureViewRange(command.descriptor, source, command::fieldPath)
         val raw = backend.makeTextureView(source.raw, command.descriptor, format)
         val baseMipLevel = command.descriptor.baseMipLevel
+        // A view of a texture this engine shares keeps a hold of its own (`WGPUEngineTextureView.sharedHold`).
+        source.sharedHold?.retain()
         register(
             WGPUEngineTextureView(
                 raw = raw, format = format, sampleCount = source.sampleCount,
                 width = mipExtent(source.size.width, baseMipLevel),
                 height = mipExtent(source.size.height, baseMipLevel),
-                isShared = source.isShared,
+                isShared = source.isShared, sharedHold = source.sharedHold,
             ),
             command.id,
         )
@@ -2636,14 +2647,19 @@ class WGPUBackendEngine(
     }
 
     /**
-     * Registers a texture made **outside the command stream** — a process-wide shared texture
-     * (`importSharedTexture`) — under a JS-issued handle, the same way `decodeImage` registers its result.
+     * Registers a texture made **outside the command stream** — a shared texture whose owner is
+     * **outside this engine** — under a JS-issued handle, the same way `decodeImage` registers its result.
      *
      * The entry is marked shared: every write to it (copies into it, `writeTexture`, render attachments,
      * write-access storage bindings, format-changing views) is a validation error. Its removal —
      * `destroy`, `reset` — drops only this context's hold; the backend texture is shared and outlives
      * it while other contexts hold it, so the engine **never calls `release()` on it**
-     * (`WGPUEngineTexture.release`). Whoever imported it owns releasing it.
+     * (`WGPUEngineTexture.release`). Whoever registered it owns releasing it.
+     *
+     * The engine's own `importSharedTexture` does not come through here — it shares a texture between
+     * handles of this engine and counts their holds itself (`WGPUEngineSharedTexture`). This entry is
+     * what iOS's runtime uses for its process-wide cache, and stays for a caller that shares a
+     * texture some other way.
      *
      * @throws WGPUError when the engine is closed — nothing is registered.
      */
@@ -2656,6 +2672,340 @@ class WGPUBackendEngine(
             )
             releaseDiscarded()
         }
+    }
+
+    // --- importSharedTexture ------------------------------------------------------------------
+    //
+    // iOS keeps this outside the engine: its Metal runtime owns a process-wide cache keyed by
+    // (device, key), fills a texture on a queue of its own, and only registers the result here
+    // (`registerSharedTexture`). That works because every context there can be given the same
+    // `MTLDevice`, and Metal is safe to call from any thread.
+    //
+    // Neither holds on Android. A runtime here creates its own Dawn device, a texture belongs to its
+    // device, and nothing may touch that device outside this engine's execution lock. So the table
+    // lives here, one per engine, and **"once per (device, key)" comes out as once per runtime**: two
+    // views that import the same key each decode and upload their own copy. That is a limit of this
+    // platform's device model, not a choice — what it costs and what would lift it are in
+    // `docs/ANDROID.md` §5-1.
+    //
+    // The rest is the same contract as iOS: the first request decides the pixels, concurrent requests
+    // for a key wait on the one decode, a failure reaches every waiter and leaves no entry, and the
+    // texture goes with the last handle that holds it.
+
+    /** Someone waiting for a key's texture — the handle to register it under, and who to tell. */
+    private class SharedTextureWaiter(val handle: Long, val settle: (Map<String, Any?>) -> Unit)
+
+    private sealed class SharedTextureSlot {
+        /** The first request (which decides the pixels) and everyone waiting for it. */
+        class Loading(val request: WGPUSharedTextureRequest) : SharedTextureSlot() {
+            val waiters = ArrayList<SharedTextureWaiter>()
+        }
+
+        class Ready(val texture: WGPUEngineSharedTexture) : SharedTextureSlot()
+    }
+
+    /** Key → the texture some handle still holds, or the request making it. Under `executionLock`. */
+    private val sharedTextures = HashMap<String, SharedTextureSlot>()
+    private var sharedTextureMakeRuns = 0
+
+    /** Shared textures some handle still holds. Requests in flight are not counted. */
+    val liveSharedTextureCount: Int
+        get() = executionLock.withLock { sharedTextures.values.count { it is SharedTextureSlot.Ready } }
+
+    /** How many times a shared texture was actually made — the test probe for "decoded once". */
+    internal val sharedTextureMakeCount: Int get() = executionLock.withLock { sharedTextureMakeRuns }
+
+    /**
+     * Called when a key comes back asking for different pixels than the request that made its entry
+     * (`describesSamePixels`). The first texture is returned either way — this only makes the broken
+     * key contract visible. Logs a warning; tests swap it. (iOS logs in debug builds only; this
+     * module has no such switch.)
+     */
+    internal var warnSharedTextureConflict: (String) -> Unit = { WGPULog.runtime.warning(it) }
+
+    /**
+     * `importSharedTexture()` — the shared texture for `request.key`, registered read-only under
+     * `handle` (see `WebGPURuntime.importSharedTexture`).
+     *
+     * `request.name` goes through `provider` on every call, before the table is consulted: a hit must
+     * not skip the provider's access scope. On a miss those same bytes are decoded on the background
+     * executor — straight to the target size, so the source never has to exist at full size in
+     * memory (`WGPUImageDecoding.decodeAtSize`) — and the texture is created and filled under the
+     * execution lock, like every other use of the backend. The upload is an ordinary queue write on
+     * this engine's own device, so whatever batch samples the texture afterwards is ordered behind it.
+     *
+     * Alpha comes out **premultiplied**, as on iOS — the same bundle blends the same way on both.
+     *
+     * **`completion` is called exactly once on every path**, for every waiter: a decoder or a provider
+     * that throws, an engine closed while the image was decoding, a waiter whose callback throws.
+     */
+    override fun importSharedTexture(
+        handle: Long,
+        request: WGPUSharedTextureRequest,
+        provider: WGPUAssetProvider?,
+        completion: (Map<String, Any?>) -> Unit,
+    ) {
+        val settled = AtomicBoolean(false)
+        val settle = { payload: Map<String, Any?> ->
+            if (settled.compareAndSet(false, true)) completion(payload)
+        }
+        val fail = { error: WGPUError -> settle(WGPUAssetLoading.failure(error)) }
+
+        if (imageDecoder == null) {
+            return fail(
+                WGPUError.unsupported(
+                    "this runtime was given no image decoder — importSharedTexture is not available " +
+                        "(upload decoded pixels with writeTexture instead)"
+                )
+            )
+        }
+        if (provider == null) {
+            return fail(WGPUError.validation("no asset provider — importSharedTexture resolves its url through one"))
+        }
+        // A provider that calls back twice starts one import, not two.
+        val loaded = AtomicBoolean(false)
+        try {
+            provider.loadAsset(request.name) { result ->
+                if (loaded.compareAndSet(false, true)) {
+                    when (result) {
+                        is WGPUResult.Success -> acquireSharedTexture(handle, request, result.value, settle)
+                        is WGPUResult.Failure -> fail(result.error)
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            // Thrown after it called back: the import is already under way and answers for itself.
+            if (loaded.compareAndSet(false, true)) fail(wireError(error))
+        }
+    }
+
+    /** The table lookup — a hit registers on the spot, a miss starts the one decode for the key. */
+    private fun acquireSharedTexture(
+        handle: Long, request: WGPUSharedTextureRequest, data: ByteArray, settle: (Map<String, Any?>) -> Unit,
+    ) {
+        // What the locked section decided — answered, or started, with the lock given up.
+        var answer: Map<String, Any?>? = null
+        var started: SharedTextureSlot.Loading? = null
+        var maxDimension = 0L
+        try {
+            executionLock.withLock {
+                if (closed) throw closedError()
+                when (val slot = sharedTextures[request.key]) {
+                    is SharedTextureSlot.Ready -> {
+                        warnIfConflicting(slot.texture.request, request)
+                        registerSharedHold(slot.texture, handle)
+                        releaseDiscarded()
+                        answer = sharedTexturePayload(slot.texture)
+                    }
+                    is SharedTextureSlot.Loading -> {
+                        warnIfConflicting(slot.request, request)
+                        slot.waiters += SharedTextureWaiter(handle, settle)
+                    }
+                    null -> {
+                        // Read before the slot exists — if the backend cannot say, nothing is left behind.
+                        maxDimension = limit("maxTextureDimension2D", 8192)
+                        val loading = SharedTextureSlot.Loading(request)
+                        loading.waiters += SharedTextureWaiter(handle, settle)
+                        sharedTextures[request.key] = loading
+                        sharedTextureMakeRuns += 1
+                        started = loading
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            settle(WGPUAssetLoading.failure(wireError(error)))
+            return
+        }
+        answer?.let(settle)
+        val loading = started ?: return
+        try {
+            backgroundExecutor.execute { makeSharedTexture(loading, data, maxDimension) }
+        } catch (error: Exception) {
+            // The executor refused the task.
+            failSharedTexture(loading, wireError(error))
+        }
+    }
+
+    /** The miss path, on the background executor: decode with the lock free, then create and fill under it. */
+    private fun makeSharedTexture(loading: SharedTextureSlot.Loading, data: ByteArray, maxDimension: Long) {
+        val request = loading.request
+        val bitmap = try {
+            decodeSharedTexture(request, data, maxDimension)
+        } catch (error: Throwable) {
+            // `Throwable` on purpose: an image too large for the heap is an `OutOfMemoryError`, and
+            // the promises waiting on this must still settle.
+            failSharedTexture(loading, wireError(error))
+            return
+        }
+
+        val waiters: List<SharedTextureWaiter>
+        val answer: Map<String, Any?>
+        executionLock.withLock {
+            waiters = ArrayList(loading.waiters)
+            answer = try {
+                // The engine may have been closed while this was decoding.
+                if (closed) throw closedError()
+                val texture = uploadSharedTexture(request, bitmap)
+                sharedTextures[request.key] = SharedTextureSlot.Ready(texture)
+                for (waiter in waiters) registerSharedHold(texture, waiter.handle)
+                sharedTexturePayload(texture)
+            } catch (error: Throwable) {
+                // No entry — the next request decodes again.
+                if (sharedTextures[request.key] === loading) sharedTextures.remove(request.key)
+                WGPUAssetLoading.failure(wireError(error))
+            }
+            releaseDiscarded()
+        }
+        settleSharedTexture(waiters, answer)
+    }
+
+    /** A decode that never produced a texture — the same error for every waiter, and no entry left. */
+    private fun failSharedTexture(loading: SharedTextureSlot.Loading, error: WGPUError) {
+        val waiters = executionLock.withLock {
+            // No entry — the next request decodes again (a missing file may have arrived since).
+            if (sharedTextures[loading.request.key] === loading) sharedTextures.remove(loading.request.key)
+            ArrayList(loading.waiters)
+        }
+        settleSharedTexture(waiters, WGPUAssetLoading.failure(error))
+    }
+
+    /** Outside the lock, and one waiter's callback throwing does not cost the others their answer. */
+    private fun settleSharedTexture(waiters: List<SharedTextureWaiter>, answer: Map<String, Any?>) {
+        for (waiter in waiters) {
+            try {
+                waiter.settle(answer)
+            } catch (error: Exception) {
+                WGPULog.runtime.error("An importSharedTexture callback threw — ${describe(error)}")
+            }
+        }
+    }
+
+    /**
+     * The CPU half — the checks iOS's `WGPUSharedTextureUpload` makes, in the same order and with the
+     * same text, then the decode at the target size. No lock is held.
+     */
+    private fun decodeSharedTexture(
+        request: WGPUSharedTextureRequest, data: ByteArray, limit: Long,
+    ): WGPUImageBitmapObject {
+        val decoder = imageDecoder ?: throw WGPUError.unsupported("this runtime was given no image decoder")
+        if (data.isEmpty()) {
+            throw WGPUError.validation("importSharedTexture: '${request.name}' is empty")
+        }
+        val undecodable = {
+            WGPUError.validation(
+                "importSharedTexture could not decode '${request.name}' " +
+                    "(${data.size}B — unsupported format or corrupt data)"
+            )
+        }
+        val source = try {
+            decoder.pixelSize(data)
+        } catch (error: WGPUError) {
+            // The decoder's own wording does not say which asset it was.
+            throw if (error.kind == WGPUError.Kind.Validation) undecodable() else error
+        }
+        if (source.width <= 0 || source.height <= 0) throw undecodable()
+        // A requested axis is checked before anything is derived from it: bounded by the limit, the
+        // derived axis stays inside `Long` (`targetSize`), and the error names the axis the caller gave.
+        for ((field, value) in listOf("resizeWidth" to request.resizeWidth, "resizeHeight" to request.resizeHeight)) {
+            if (value != null && (value < 1 || value > limit)) {
+                throw WGPUError.validation(
+                    "importSharedTexture: $field must be between 1 and maxTextureDimension2D ($limit) — got $value"
+                )
+            }
+        }
+        val target = request.targetSize(source.width, source.height)
+        if (target.width > limit || target.height > limit) {
+            throw WGPUError.validation(
+                "importSharedTexture: ${target.width}x${target.height} exceeds maxTextureDimension2D ($limit) " +
+                    "— pass resizeWidth/resizeHeight"
+            )
+        }
+        val bitmap = decoder.decodeAtSize(data, target.width, target.height)
+        // What comes back is taken at its word only as far as it can be checked: these numbers size a
+        // texture and an upload.
+        val rowBytes = bitmap.width * 4
+        val validSize = bitmap.width in 1..limit && bitmap.height in 1..limit
+        if (!validSize || bitmap.bytesPerRow < rowBytes ||
+            bitmap.pixels.size.toLong() < bitmap.bytesPerRow * (bitmap.height - 1) + rowBytes
+        ) {
+            throw WGPUError.backend(
+                "importSharedTexture: the image decoder returned a ${bitmap.width}x${bitmap.height} image " +
+                    "with ${bitmap.pixels.size}B at ${bitmap.bytesPerRow}B per row"
+            )
+        }
+        // The texture's contract is premultiplied alpha, whatever the decoder chose to hand back.
+        if (!bitmap.premultiplied) WGPUAlphaConversion.Premultiply.apply(bitmap.pixels)
+        return bitmap
+    }
+
+    /** The GPU half — one texture, filled once. Under `executionLock`, with the engine open. */
+    private fun uploadSharedTexture(
+        request: WGPUSharedTextureRequest, bitmap: WGPUImageBitmapObject,
+    ): WGPUEngineSharedTexture {
+        val size = WGPUExtent3D(bitmap.width, bitmap.height)
+        // `COPY_DST` is for the one upload below. JS is told `TEXTURE_BINDING | COPY_SRC`, and every
+        // write through a handle is refused whatever the usage says (`requireWritable`).
+        val usage = WGPUTextureUsage.TextureBinding or WGPUTextureUsage.CopySrc or WGPUTextureUsage.CopyDst
+        val descriptor = WGPUTextureDescriptor(
+            WGPUValueReader(
+                mapOf(
+                    "size" to listOf(bitmap.width, bitmap.height),
+                    "format" to WGPUTextureFormat.Rgba8unorm.rawValue,
+                    "usage" to usage.rawValue,
+                    "label" to (request.label ?: "shared:${request.key}"),
+                )
+            )
+        )
+        // What the validator raised before this (a resize, a readback) is not this import's — it
+        // keeps its way to the next batch's `errors`.
+        for (earlier in backend.drainImmediateDiagnostics()) gpuFailures.report(earlier)
+        val raw = backend.makeTexture(descriptor)
+        try {
+            backend.writeTexture(
+                raw, bitmap.pixels, 0, WGPUOrigin3D(), size,
+                mipLevel = 0, bytesPerRow = bitmap.bytesPerRow, rowsPerImage = bitmap.height,
+            )
+            // A natively validating backend reports through its sink, not by throwing.
+            backend.drainImmediateDiagnostics().firstOrNull()?.let { throw it }
+        } catch (error: Throwable) {
+            release(raw)
+            throw error
+        }
+        return WGPUEngineSharedTexture(raw, request, size, ::forgetSharedTexture)
+    }
+
+    /** One more handle on a shared texture, with the hold that handle gives back. Under `executionLock`. */
+    private fun registerSharedHold(texture: WGPUEngineSharedTexture, handle: Long) {
+        texture.retain()
+        register(
+            WGPUEngineTexture(
+                raw = texture.raw, format = WGPUTextureFormat.Rgba8unorm, size = texture.size,
+                sampleCount = 1, isShared = true, sharedHold = texture,
+            ),
+            WGPUHandle(handle),
+        )
+    }
+
+    /** The last handle let go — the key is free, and the next request for it decodes again. Under `executionLock`. */
+    private fun forgetSharedTexture(texture: WGPUEngineSharedTexture) {
+        val slot = sharedTextures[texture.request.key]
+        if (slot is SharedTextureSlot.Ready && slot.texture === texture) sharedTextures.remove(texture.request.key)
+    }
+
+    private fun sharedTexturePayload(texture: WGPUEngineSharedTexture): Map<String, Any?> = mapOf(
+        "ok" to true, "width" to texture.size.width, "height" to texture.size.height,
+        "format" to WGPUTextureFormat.Rgba8unorm.rawValue,
+    )
+
+    private fun warnIfConflicting(existing: WGPUSharedTextureRequest, incoming: WGPUSharedTextureRequest) {
+        if (existing.describesSamePixels(incoming)) return
+        fun describe(request: WGPUSharedTextureRequest): String =
+            "'${request.name}' at ${request.resizeWidth ?: "auto"}x${request.resizeHeight ?: "auto"}"
+        warnSharedTextureConflict(
+            "importSharedTexture: key '${incoming.key}' was made from ${describe(existing)} and is now asked " +
+                "for ${describe(incoming)} — the first texture is returned. Put everything that changes " +
+                "the pixels (source, version, size) into the key."
+        )
     }
 
     /**

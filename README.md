@@ -7,7 +7,7 @@
 
 **Android 구현도 있다** (`Android/` — Kotlin, [Dawn](https://github.com/google/dawn) 위). 같은 번들이
 그대로 돈다. 아직 에뮬레이터에서만 검증했다 — [docs/ANDROID.md](docs/ANDROID.md).
-Maven Central에서 받는다: `implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc3")`
+Maven Central에서 받는다: `implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc4")`
 
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />
@@ -123,6 +123,7 @@ JS 스레드(터치·타이머 포함)로 번지지 않는다.
 **큰 이미지는 페이지 사이에서 나눠 쓴다** — `importSharedTexture`는 키마다 이미지를 한 번 디코드·업로드하고,
 같은 장치의 모든 LynxView가 그 텍스처를 나눠 쓴다. 썸네일 API로 목표 크기에 맞춰 바로 디코드하므로 원본
 크기의 비트맵이 메모리에 생기지 않는다. 텍스처는 읽기 전용이라 한 페이지가 다른 페이지의 그림을 바꿀 수 없다.
+Android는 뷰마다 장치가 따로라서 한 뷰 안에서만 나눠 쓴다 (`docs/ANDROID.md` §5-1).
 
 ## 실제 WebGPU 셰이더 호환성
 

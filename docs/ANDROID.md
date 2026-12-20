@@ -169,6 +169,35 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 - **오류 문구 속 숫자는 Swift 표기로 찍는다** (`nan` · `1e+20`). 같은 잘못된 값이 두 플랫폼에서 같은
   문구로 읽히게 하려는 것이다.
 
+### 2-7. 공유 텍스처는 런타임 하나 안에서 나눠 쓴다
+
+`importSharedTexture`(`docs/WEBGPU-API.md` §3)가 JS에 약속하는 것은 iOS와 같다. `key`마다 한 번
+디코드해서 올리고, 텍스처는 `rgba8unorm` · premultiplied 알파 · 읽기 전용이며, 마지막 핸들이 놓으면
+사라진다. 다른 것은 **공유가 닿는 범위**다.
+
+- iOS는 모든 컨텍스트에 같은 `MTLDevice`를 넣을 수 있다. 캐시가 프로세스에 하나이고, 뷰끼리 텍스처
+  하나를 나눠 쓴다.
+- Android는 런타임(`LynxWebGPUContext`)마다 Dawn 장치를 따로 만든다. 텍스처는 장치에 속하므로
+  **같은 키라도 뷰가 다르면 각자 디코드하고 각자 올린다.** 한 뷰 안에서는 같은 키가 텍스처 하나다.
+  원해서 고른 범위가 아니라 타협이다 (§5-1).
+
+그래서 구현 위치도 다르다. iOS는 Metal 런타임이 캐시(`WGPUSharedTextureCache`)를 들고 엔진에는 결과만
+등록한다. Android는 엔진(`WGPUBackendEngine.importSharedTexture`)이 표를 직접 든다. 장치를 건드리는
+일은 전부 엔진의 실행 락 안에서 해야 하기 때문이다.
+
+- **텍스처를 붙든 핸들을 센다.** 텍스처 핸들과 거기서 만든 뷰 핸들이 하나씩 붙들고, 마지막 것이
+  `destroy`나 `reset`으로 사라질 때 네이티브 텍스처를 해제한다. iOS에서는 ARC가 하는 일이다. 뷰가
+  남아 있으면 텍스처 핸들을 `destroy`해도 항목이 남아서, 같은 키를 다시 요청해도 새로 올리지 않는다.
+- **디코드할 때부터 줄여서 읽는다** (`WGPUImageDecoding.decodeAtSize`). `BitmapFactory`의
+  `inSampleSize`로 2의 거듭제곱만큼 줄여 읽고, 남은 차이는 필터 스케일로 맞춘다. 메모리 정점은 목표
+  픽셀 수의 4배 미만이다(iOS의 썸네일 API는 목표 크기로 바로 나온다). 원본이
+  `maxTextureDimension2D`보다 커도 요청한 크기가 한도 안이면 받는다.
+- **`url`은 호출마다 호스트의 `assetProvider`를 거친다.** 기본 공급자(`WGPUAndroidAssetProvider`)는
+  `file://` 주소를 URL로 읽어서 퍼센트 인코딩을 푼다. `Path.toUri()`나 `Uri.fromFile()`이 만든 주소를
+  그대로 넘기면 된다. 0.8.0-rc3까지는 풀지 않아서, 공백이나 한글이 든 경로를 찾지 못했다.
+- **키 충돌 경고는 항상 남긴다.** 같은 키로 다른 픽셀을 요청하면 첫 텍스처를 주고 경고를 남기는
+  것은 같다. iOS는 디버그 빌드에서만 남기는데, Core 모듈에는 디버그 빌드 구분이 없다.
+
 ## 3. 앱에 붙이기
 
 ### 3-1. 의존성
@@ -178,7 +207,7 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 
 ```kotlin
 dependencies {
-    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc3")
+    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc4")
 
     // Lynx는 **앱이 고른다.** 라이브러리는 Lynx를 컴파일에만 쓰고(compileOnly) 딸려 오지 않는다.
     implementation("org.lynxsdk.lynx:lynx:4.2.0")
@@ -262,15 +291,18 @@ adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
 ```zsh
 cd Android
 
-# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (225개)
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (262개)
 ./gradlew :LynxWebGPUCore:test
 
-# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (26개)
+# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (40개)
 #   DawnConformanceTest   적합성 31검사 (iOS의 Metal · Dawn 런타임이 통과하는 것과 같은 검사)
 #   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 15개
 #   LynxWebGPUContextTest 런타임 수명 3개 (닫힌 뒤에 온 배치를 돌려보내는지 포함)
 #   DawnSpikeTest         바인딩에 대한 전제(오류 콜백이 동기로 온다 등)를 재는 1개
 #   WebGPUCanvasCompositingTest  캔버스 뷰의 투명 합성이 alphaMode를 따르는지 6개 (Lynx 없이)
+#   SharedTextureTest     importSharedTexture의 픽셀 6개 (premultiplied · 셰이더 읽기 · 리사이즈 · file:// 주소)
+#   WGPUAndroidImageDecoderTest   플랫폼 디코더 5개 (줄여서 읽는 경로 포함)
+#   WGPUAndroidAssetProviderTest  기본 에셋 공급자가 파일 주소를 읽는 법 3개
 ./gradlew :LynxWebGPU:connectedDebugAndroidTest
 adb logcat -d -s WebGPUConformance          # 검사별 결과
 
@@ -335,7 +367,7 @@ adb exec-out screencap -p > shot.png
 | 네이티브 창 참조 | 표면을 만들 때마다 `ANativeWindow` 참조가 하나 샌다. 바인딩에 `ANativeWindow_release`에 해당하는 것이 없다 | 자체 JNI 함수 하나를 더한다 (모듈에 NDK 빌드가 생긴다) |
 | `language: "msl"` | `unsupported`로 거부한다 | 없다. Metal 전용 op이고, 거부하는 것이 계약이다 (`docs/COMMAND-STREAM.md` §4-1) |
 | 크기가 4의 배수가 아닌 버퍼의 끝 바이트 | `readBuffer`가 끝 `size % 4`바이트를 필요로 하면 validation 오류로 거부한다(나머지 범위는 읽힌다). Dawn은 버퍼 간 복사와 매핑을 4바이트 단위로만 한다 — 브라우저도 못 읽는다. iOS의 Dawn 런타임도 같고, Metal 런타임만 읽는다 | Dawn 버퍼를 4의 배수로 올려 만든다. 그 버퍼에서는 Dawn의 범위 검증이 최대 3바이트 느슨해지므로 와이어 크기 기준 검사를 백엔드에 다시 넣어야 한다 |
-| `importSharedTexture` | `unsupported`로 거부한다 | 구현한다. 그 전까지는 `createImageBitmap` + `copyExternalImageToTexture`를 쓴다 |
+| `importSharedTexture`의 공유 범위 | 런타임(뷰) 하나 안에서만 나눠 쓴다. 뷰가 N개면 같은 이미지를 N번 디코드하고 GPU 메모리에 N벌 올린다. 런타임마다 Dawn 장치가 따로이고 텍스처는 장치에 속하기 때문이다 (§2-7). JS 계약과 번들은 iOS와 같다 | 장치 사이에서 메모리를 나눈다. `HardwareBuffer` 하나를 장치마다 텍스처로 들여오는 길이 바인딩에 있다(`GPUAndroidHardwareBufferUtil.createTexture`, 장치 기능 `SharedTextureMemoryAHardwareBuffer` · `SharedFenceSyncFD`). 장치 기능을 켜는 것, 제출마다 접근 구간을 여닫는 것(`beginAccess`/`endAccess`), 에뮬레이터가 지원하는지는 **확인하지 않았다** — 스파이크가 먼저다. 다른 길은 모든 런타임이 장치 하나를 쓰는 것인데, 실행 락 · 오류 스코프 · 장치 손실이 뷰끼리 묶인다 |
 
 ### 5-2. 에뮬레이터와 Lynx 쪽 문제
 
