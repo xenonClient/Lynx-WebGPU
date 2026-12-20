@@ -119,6 +119,15 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
         // `deltaSeconds` counts from the last tick that went out to JS — the ticker moves its origin
         // only when this returns true, so the ticks skipped below are inside the next delta.
         ticker.onFrame = frame@{ timestamp, deltaSeconds ->
+            // No view: the host is detached (or its view was collected), and there is nobody to send
+            // a frame to. A loop ticking here was started by a page that is going away — its JS thread
+            // outlives [detach] and can still call `startFrameLoop` — and nothing else would ever stop
+            // it: the Choreographer callback would hold this host, and its runtime, for good.
+            val view = this.lynxView?.get()
+            if (view == null) {
+                ticker.stop()
+                return@frame false
+            }
             // The pump goes **before** the readiness gate — on a runtime whose completion notices
             // come from the pump (Dawn's processEvents), putting it after the gate means saturation
             // never clears.
@@ -126,7 +135,6 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
             // Nothing is on screen (the app is in the background, the view left its window) — there
             // is no surface to draw into, so a frame built now could only fail at getCurrentTexture.
             // iOS gets this for free: its display link stops with the app. Choreographer does not.
-            val view = this.lynxView?.get() ?: return@frame false
             if (!view.isShown) return@frame false
             // When the GPU is behind by the in-flight limit, skip this tick. Sending the event here
             // would have JS build a frame and stall **the entire JS thread** acquiring a surface
@@ -155,7 +163,16 @@ class LynxWebGPUHost(context: Context, val runtime: WebGPURuntime) {
         }
     }
 
-    /** Call when leaving the page — stops the frame loop and discards GPU objects. */
+    /**
+     * Call when leaving the page — stops the frame loop and discards GPU objects.
+     *
+     * **The page can still call after this.** Lynx stops a view's JS thread some time after
+     * `LynxView.destroy()`, so batches, queries and even a `startFrameLoop` may arrive later. None of
+     * them needs guarding against here: a batch runs against the emptied runtime and fails on its
+     * missing handles — or, once the app has closed the runtime, is turned away by it
+     * (`LynxWebGPUContext.close`) — and a frame loop started now stops itself at its first tick (see
+     * [attach]).
+     */
     fun detach() {
         stopFrameLoop()
         // The batches still queued run first, so the reset does not land in the middle of the page's
