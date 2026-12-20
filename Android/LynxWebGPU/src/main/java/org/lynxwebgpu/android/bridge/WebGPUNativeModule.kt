@@ -11,6 +11,7 @@ import org.lynxwebgpu.core.WGPUAssetLoading
 import org.lynxwebgpu.core.WGPUError
 import org.lynxwebgpu.core.WGPUImageDecodeOptions
 import org.lynxwebgpu.core.WGPULog
+import org.lynxwebgpu.core.WGPUSharedTextureImport
 import org.lynxwebgpu.core.WGPUValueReader
 
 /**
@@ -172,12 +173,21 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     }
 
     /**
-     * `importSharedTexture()` — a process-wide shared texture, registered read-only under the JS
-     * handle. A runtime without shared textures answers `unsupported` through the callback.
+     * `importSharedTexture()` — a shared texture, decoded and uploaded once for its key and registered
+     * read-only under the JS handle. A runtime without shared textures answers `unsupported` through
+     * the callback.
+     *
+     * Not queued behind the batches: nothing recorded so far can name the handle (the shim hands the
+     * texture to the bundle only when the callback arrives), and the runtime serializes the
+     * registration itself.
+     *
+     * @param params `{"id": Int, "key": String, "url": String, "resizeWidth"?: Int,
+     *   "resizeHeight"?: Int, "label"?: String}` — `url` is resolved by `host.assetProvider`.
+     * @return through the callback, `{"ok": true, "width": Int, "height": Int, "format": String}`.
      */
     @LynxMethod
     fun importSharedTexture(params: ReadableMap?, callback: Callback?) = guardedAsync(callback) { host, reply ->
-        host.runtime.importSharedTexture(LynxValues.toMap(params), host.assetProvider, reply)
+        WGPUSharedTextureImport.start(LynxValues.toMap(params), host.runtime, host.assetProvider, reply)
     }
 
     // --- Frame loop --------------------------------------------------------------------------
