@@ -180,7 +180,7 @@ limits 노출은 **이미 끝났다**(위 표의 첫 행). 남은 기준은 색�
 | 3 | 네이티브 창 참조 누수 | 표면 생성마다 하나. 자체 JNI 한 줄이 필요하다 |
 | 4 | `colorSpace` · `toneMapping` | configure 때 표면을 다시 만들어야 한다. HDR 출력은 실기기에서만 확인된다 |
 | 5 | 배포 | Maven에 올리는 것. 지금은 모듈을 소스로 포함한다 |
-| 6 | `importSharedTexture` | 지금은 `unsupported` |
+| 6 | 공유 텍스처를 뷰 사이에서 나눠 쓰기 | `importSharedTexture`는 지금 런타임(뷰) 하나 안에서만 나눠 쓴다. 장치 사이 공유는 `HardwareBuffer`를 들여오는 길부터 재 본다 |
 
 타협의 내용과 근본 해결 경로는 `docs/ANDROID.md` §5-1에 있다.
 

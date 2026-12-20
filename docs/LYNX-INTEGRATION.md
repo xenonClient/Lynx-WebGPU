@@ -157,7 +157,8 @@ Apple이 문서로 약속하지 않았으므로(이 저장소의 macOS 테스트
 - `url`은 그 호스트의 `assetProvider`가 해석하고, 캐시 히트여도 매번 거친다 — `allowedRoots`는
   그대로 적용된다. 다만 키 공간은 프로세스에 하나라서, 다른 페이지가 만든 키를 아는 번들은 그
   텍스처를 받는다.
-- Dawn처럼 공유 텍스처가 없는 런타임은 `unsupported`로 답한다(`WebGPURuntime.importSharedTexture`의 기본 구현).
+- 공유 텍스처가 없는 런타임(iOS의 Dawn 런타임 등)은 `unsupported`로 답한다(`WebGPURuntime.importSharedTexture`의 기본 구현).
+- Android는 런타임마다 장치가 따로라 뷰 하나 안에서만 나눠 쓴다 (`docs/ANDROID.md` §2-7).
 
 ### 프레임 루프는 누가 시작하나 — `attach`만으로는 돌지 않는다
 

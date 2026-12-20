@@ -371,7 +371,8 @@ const view = clouds.createView()      // 여느 텍스처처럼 샘플링한다
 | usage | `TEXTURE_BINDING \| COPY_SRC`. **읽기 전용**이다 — `writeTexture`, 복사의 대상, 렌더 패스 어태치먼트, write·read-write 스토리지 바인딩, 포맷을 바꾸는 뷰는 검증 오류다. 다른 페이지의 그림이 바뀌기 때문이다 |
 | 수명 | `texture.destroy()`, `device.destroy()`, GC는 **이 페이지의 참조만** 놓는다. 다른 페이지는 계속 샘플링하고, 마지막 참조가 사라지면 네이티브 캐시도 놓는다 |
 | 장치 | 텍스처는 장치마다 따로다. 페이지끼리 나눠 쓰려면 호스트가 모든 `LynxWebGPUContext`에 **같은 `MTLDevice`**를 넣는다 (`docs/LYNX-INTEGRATION.md` §3) |
-| 다른 런타임 | Dawn처럼 공유 텍스처가 없는 런타임은 `unsupported` 오류로 reject한다 — 그때는 `createImageBitmap` 경로로 올린다 |
+| Android | 약속은 같고 **공유 범위가 런타임(뷰) 하나**다. 런타임마다 Dawn 장치가 따로라서, 같은 키라도 뷰가 다르면 각자 디코드하고 각자 올린다. 한 뷰 안에서는 같은 키가 텍스처 하나다. 디코드는 `BitmapFactory`가 2의 거듭제곱으로 줄여 읽은 뒤 목표 크기에 맞춘다. 키 충돌 경고는 빌드 종류와 무관하게 남긴다 (`docs/ANDROID.md` §2-7 · §5-1) |
+| 다른 런타임 | 공유 텍스처가 없는 런타임(iOS의 Dawn 런타임 등)은 `unsupported` 오류로 reject한다 — 그때는 `createImageBitmap` 경로로 올린다 |
 
 ### 셰이더 모듈
 
