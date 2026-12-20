@@ -178,7 +178,7 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 
 ```kotlin
 dependencies {
-    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc2")
+    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc3")
 
     // Lynx는 **앱이 고른다.** 라이브러리는 Lynx를 컴파일에만 쓰고(compileOnly) 딸려 오지 않는다.
     implementation("org.lynxsdk.lynx:lynx:4.2.0")
