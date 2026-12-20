@@ -29,13 +29,19 @@ const CHECKS = [
   'canvas unconfigure / getConfiguration',
 ]
 
-/** A collector that gathers the previous batch's errors once — swapped in per check. */
+/**
+ * A collector that gathers the previous batch's errors once — swapped in per check.
+ *
+ * `submit()` only queues the batch — its errors arrive once the GPU thread has run it. So `take()`
+ * waits for everything submitted so far before it reads.
+ */
 function makeErrorSink(device: any) {
   /** @type {string[]} */
   const collected: string[] = []
   device.onError((_error: any, text: string) => collected.push(text))
   return {
-    take() {
+    async take() {
+      await device.queue.onSubmittedWorkDone()
       const taken = collected.slice()
       collected.length = 0
       return taken
@@ -125,7 +131,7 @@ function SpecScene() {
           code: '@vertex\nfn vs() -> @builtin(position) vec4f {\n  return vec4f(1.0 1.0, 1.0, 1.0);\n}',
         })
         const info = await broken.getCompilationInfo()
-        sink.take()   // the parse failure is reported globally too — expected here, so it is cleared
+        await sink.take()   // the parse failure is reported globally too — expected here, so it is cleared
         const first = info.messages[0]
         const ok = !!first && first.type === 'error' && first.lineNum === 3
         return { ok, detail: first ? `line ${first.lineNum}` : 'no diagnostics' }
@@ -159,7 +165,7 @@ function SpecScene() {
         // what is counted below is only what the **pipeline** leaks. (A runtime that finds the error at
         // pipeline creation has nothing to clear here.)
         await bad.getCompilationInfo()
-        sink.take()
+        await sink.take()
         try {
           await device.createRenderPipelineAsync({
             layout: 'auto', vertex: { module: bad, entryPoint: 'vs' },
@@ -167,7 +173,7 @@ function SpecScene() {
           return { ok: false, detail: 'it was not rejected' }
         } catch (error) {
           const failure = /** @type {any} */ (error)
-          const leaked = sink.take()
+          const leaked = await sink.take()
           return {
             ok: failure.name === 'GPUPipelineError' && leaked.length === 0,
             detail: `${failure.name}/${failure.reason} · global leaks ${leaked.length}`,
@@ -184,8 +190,9 @@ function SpecScene() {
         // Clearing a buffer that does not exist → a validation error.
         encoder.clearBuffer({ id: 999999, size: 16 })
         device.queue.submit([encoder.finish()])
+        // The event comes once native has run the batch — the handler stays until then.
+        await sink.take()
         device.onuncapturederror = null
-        sink.take()
         const first = events[0]
         // `constructor.name` gets squashed to a single letter by bundle minification — the `kind` this
         // implementation carries alongside is used instead (not in the spec, but more useful for diagnosis).
@@ -280,7 +287,7 @@ function SpecScene() {
         encoder.popDebugGroup()
         device.queue.submit([encoder.finish()])
 
-        const leaked = sink.take()
+        const leaked = await sink.take()
         return { ok: leaked.length === 0, detail: leaked.length ? leaked[0].slice(0, 60) : '0 errors' }
       })
 
@@ -310,7 +317,7 @@ function SpecScene() {
           texture.destroy()
           buffer.destroy()
         }
-        const leaked = sink.take()
+        const leaked = await sink.take()
         return { ok: leaked.length === 0, detail: results.join(' ') }
       })
 

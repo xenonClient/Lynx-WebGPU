@@ -141,7 +141,10 @@ function ImagesScene() {
       /** A collector that gathers only the previous batch's errors — used by checks that expect a rejection. */
       const collected: string[] = []
       device.onError((_error: any, text: string) => collected.push(text))
-      const takeErrors = () => {
+      // `submit()` only queues the batch — its errors arrive once the GPU thread has run it. So the
+      // collector waits for everything submitted so far before it is read.
+      const takeErrors = async () => {
+        await device.queue.onSubmittedWorkDone()
         const taken = collected.slice()
         collected.length = 0
         return taken
@@ -225,7 +228,7 @@ function ImagesScene() {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
           })
           device.queue.submit([])
-          created = takeErrors().length === 0
+          created = (await takeErrors()).length === 0
           probe.destroy()
         }
         return {
@@ -310,7 +313,7 @@ function ImagesScene() {
           { bytesPerRow: 16 }, { width: 4, height: 4 }
         )
         device.queue.submit([])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         texture.destroy()
         return {
           ok: errors.length > 0 && errors[0].includes('block boundary'),
@@ -326,7 +329,7 @@ function ImagesScene() {
           usage: GPUTextureUsage.RENDER_ATTACHMENT,
         })
         device.queue.submit([])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         return {
           ok: errors.length > 0,
           detail: errors[0] ? errors[0].slice(0, 50) : 'it was not rejected',
@@ -397,7 +400,7 @@ function ImagesScene() {
         })
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture })
         device.queue.submit([])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         texture.destroy()
         return {
           ok: errors.length > 0 && errors[0].includes('4-byte'),
@@ -410,7 +413,7 @@ function ImagesScene() {
         bitmap.close()
         bitmap.close()
         device.queue.submit([])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         return { ok: errors.length === 0, detail: errors[0] ? errors[0].slice(0, 50) : '0 errors' }
       })
 

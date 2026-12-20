@@ -98,7 +98,10 @@ function ContractsScene() {
 
       const collected: string[] = []
       device.onError((_error: any, text: string) => collected.push(text))
-      const takeErrors = () => {
+      // `submit()` only queues the batch — its errors arrive once the GPU thread has run it. So the
+      // collector waits for everything submitted so far before it is read.
+      const takeErrors = async () => {
+        await device.queue.onSubmittedWorkDone()
         const taken = collected.slice()
         collected.length = 0
         return taken
@@ -142,7 +145,7 @@ function ContractsScene() {
         const bytes = new Uint8Array(await destination.mapAsync())
         destination.unmap()
         // The source's bytes 9~16 come to the front. The last 8 bytes are untouched.
-        const ok = bytes[0] === 9 && bytes[7] === 16 && bytes[8] === 0 && takeErrors().length === 0
+        const ok = bytes[0] === 9 && bytes[7] === 16 && bytes[8] === 0 && (await takeErrors()).length === 0
         source.destroy()
         destination.destroy()
         return { ok, detail: `[${bytes[0]}…${bytes[7]}|${bytes[8]}]` }
@@ -166,7 +169,7 @@ function ContractsScene() {
           const encoder = device.createCommandEncoder()
           run(source, destination, encoder)
           device.queue.submit([encoder.finish()])
-          const errors = takeErrors()
+          const errors = await takeErrors()
           results.push(`${label}${errors.length ? '✓' : '✗'}`)
           source.destroy()
           destination.destroy()
@@ -180,7 +183,7 @@ function ContractsScene() {
         const encoder = device.createCommandEncoder()
         encoder.copyBufferToBuffer(source, 0, destination, 0, 0)
         device.queue.submit([encoder.finish()])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         source.destroy()
         destination.destroy()
         return { ok: errors.length === 0, detail: errors[0] ? errors[0].slice(0, 50) : '0 errors' }
@@ -241,7 +244,7 @@ function ContractsScene() {
           pass.setPipeline(bundlePipeline)
           pass.drawIndexed(3)              // with no setIndexBuffer
         }, { skipPipeline: true })
-        const errors = takeErrors()
+        const errors = await takeErrors()
         return {
           // The wording differs per backend — the Metal engine says "setIndexBuffer", Dawn says "Index buffer".
           ok: errors.some((text) => text.includes('setIndexBuffer') || text.includes('Index buffer')),
@@ -260,7 +263,7 @@ function ContractsScene() {
           pass.setIndexBuffer(indices, 'uint16')
           pass.executeBundles([bundle])
         }, { skipPipeline: true })
-        const errors = takeErrors()
+        const errors = await takeErrors()
         return {
           // The spec puts this validation at the bundle's finish() — Dawn raises "Index buffer was
           // not set" then, while the Metal engine's replay raises "setIndexBuffer" at execution. Both are isolation.
@@ -278,7 +281,7 @@ function ContractsScene() {
         ;(bundleEncoder as any)._commands.push({ op: 'beginOcclusionQuery', queryIndex: 0 })
         bundleEncoder.finish()
         device.queue.submit([])
-        const errors = takeErrors()
+        const errors = await takeErrors()
         return {
           ok: shimHides && errors.some((text) => text.includes('render bundle')),
           detail: `shim hides it ${shimHides ? '✓' : '✗'} · native ${errors.length ? 'rejected' : 'passed'}`,
@@ -310,7 +313,7 @@ function ContractsScene() {
         pass.end()
         device.queue.submit([encoder.finish()])
 
-        const message = takeErrors()[0] || ''
+        const message = (await takeErrors())[0] || ''
         // "… bundle rgba8unorm, pass bgra8unorm" — the latter is the name mapped back from the drawable.
         const reported = (message.match(/pass ([a-z0-9-]+)/) || [])[1]
         // The Metal engine carries the reverse-mapped name in its rejection wording. Native validation (Dawn)
