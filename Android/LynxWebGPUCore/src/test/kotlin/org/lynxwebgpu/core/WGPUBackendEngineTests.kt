@@ -1373,6 +1373,161 @@ class WGPUBackendEngineTests {
         }
     }
 
+    // --- 11. Closing -----------------------------------------------------------------------------
+    //
+    // Behind the bindings a closed device is a dead pointer, so "no verb after `close()`" is the
+    // engine's to keep: a page being torn down goes on calling for a while (0.8.0-rc2 died of it).
+
+    @Test
+    fun `close releases every canvas and object, then closes the backend — once`() {
+        engine.attachCanvas("c")
+        engine.setCanvasSurface("c", Any(), 8, 8)
+        engine.attachOffscreenCanvas("o", 4, 4)
+        assertOk(execute(createBuffer(1), createSampler(2)))
+
+        engine.close()
+        engine.close()
+
+        assertEquals(1, fake.count("close"))
+        assertEquals("the backend goes last", "close", fake.calls.last())
+        assertEquals(listOf(1, 1, 1, 1), fake.objects.map { it.releaseCount })
+        assertEquals(emptyList<String>(), engine.registeredSurfaceIdentifiers)
+        assertEquals(0, engine.liveObjectCount)
+        assertEquals(emptyList<String>(), fake.usedAfterRelease)
+    }
+
+    @Test
+    fun `a closed engine turns every entry away without reaching the backend`() {
+        // An adapter that must not be asked again: a closed engine may not even read its limits.
+        fake.info = mapOf("ok" to true, "preferredCanvasFormat" to "rgba8unorm")
+        var decodes = 0
+        val closedEngine = WGPUBackendEngine(
+            fake,
+            imageDecoder = decoder {
+                decodes += 1
+                bitmap(1, 1)
+            },
+            backgroundExecutor = direct,
+        )
+        closedEngine.close()
+        val reached = fake.calls.toList()
+
+        // The late batch itself — the one that used to reach `GPUDevice.createShaderModule`.
+        val batch = closedEngine.execute(
+            listOf(op("createShaderModule", "id" to 1, "code" to "@vertex fn main() {}"))
+        )
+        assertEquals(false, batch["ok"])
+        assertEquals("backend", errors(batch).single()["kind"])
+        assertTrue(messages(batch).single().contains("is closed"))
+
+        // Queries answer with the same failure.
+        assertEquals(false, closedEngine.adapterInfo()["ok"])
+        assertEquals(false, closedEngine.shaderCompilationInfo(1)["ok"])
+        assertEquals(false, closedEngine.canvasInfo("c")["ok"])
+
+        // Asynchronous calls still answer exactly once.
+        val answers = ArrayList<Map<String, Any?>>()
+        closedEngine.readBuffer(1, 0, null) { answers += it }
+        closedEngine.decodeImage(2, ByteArray(8), null, WGPUImageDecodeOptions(), null) { answers += it }
+        assertEquals(listOf<Any?>("backend", "backend"), answers.map(::kindOf))
+        assertEquals("nothing was decoded for a runtime that is gone", 0, decodes)
+
+        // The calls that return nothing do nothing …
+        closedEngine.attachCanvas("c")
+        closedEngine.setCanvasSurface("c", Any(), 8, 8)
+        closedEngine.resizeCanvas("c", 16, 16)
+        closedEngine.releaseCanvasSurface("c")
+        closedEngine.detachCanvas("c")
+        closedEngine.processEvents()
+        closedEngine.reset()
+        closedEngine.close()
+
+        // … and the ones that are handed something refuse it.
+        val orphan = fake.FakeObject("surface", 99)
+        assertThrows(WGPUError::class.java) { closedEngine.attachOffscreenCanvas("o", 4, 4) }
+        assertThrows(WGPUError::class.java) { closedEngine.registerSurface(orphan, "o", pacesFrames = false) }
+        assertThrows(WGPUError::class.java) {
+            closedEngine.registerSharedTexture(orphan, 3, WGPUTextureFormat.Rgba8unorm, WGPUExtent3D(4, 4))
+        }
+        assertThrows(WGPUError::class.java) { closedEngine.readCanvasPixels("o") }
+
+        assertEquals("nothing reached the backend after close()", reached, fake.calls)
+        assertEquals(0, fake.pumpCount)
+        assertEquals(0, orphan.releaseCount)
+        assertEquals(emptyList<String>(), closedEngine.registeredSurfaceIdentifiers)
+        assertEquals(0, closedEngine.liveObjectCount)
+    }
+
+    @Test
+    fun `close from another thread waits for the running batch, and the next batch is turned away`() {
+        val inside = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        fake.runOn["makeSampler"] = {
+            inside.countDown()
+            letGo.await(5, TimeUnit.SECONDS)
+        }
+        var result: Map<String, Any?>? = null
+        val batch = Thread { result = execute(createSampler(1), createBuffer(2)) }
+        batch.start()
+        assertTrue(inside.await(5, TimeUnit.SECONDS))
+
+        // The app closes the runtime (main thread) while the GPU thread is in the middle of a batch.
+        val close = Thread { engine.close() }
+        close.start()
+        close.join(200)
+        assertTrue("close must wait for the batch", close.isAlive)
+
+        letGo.countDown()
+        batch.join(5_000)
+        close.join(5_000)
+        assertFalse(close.isAlive)
+        assertOk(result!!)
+        // The batch ran to its end on a live backend: its second command got there before the close.
+        assertTrue(fake.indexOf("makeBuffer") in 0 until fake.indexOf("close"))
+        assertEquals("close", fake.calls.last())
+
+        // The batch that was queued behind it.
+        assertEquals(false, execute(createSampler(3))["ok"])
+        assertEquals("close", fake.calls.last())
+        assertEquals(emptyList<String>(), fake.usedAfterRelease)
+    }
+
+    @Test
+    fun `close from inside a batch takes effect when that batch ends`() {
+        fake.runOn["makeSampler"] = { engine.close() }
+
+        val result = execute(createSampler(1), createBuffer(2))
+
+        assertOk(result)
+        // The rest of the batch still had a backend to reach.
+        assertTrue(fake.indexOf("makeBuffer") in 0 until fake.indexOf("close"))
+        assertEquals(1, fake.count("close"))
+        assertEquals("close", fake.calls.last())
+        assertEquals(listOf(1, 1), fake.objects.map { it.releaseCount })
+        assertEquals(false, execute(createSampler(3))["ok"])
+        assertEquals("close", fake.calls.last())
+    }
+
+    @Test
+    fun `the readback self-pump stops at close, even with a read the backend never settled`() {
+        val pumped = FakeBackend(needsEventPump = true)
+        val pumpedEngine = WGPUBackendEngine(pumped)
+        pumpedEngine.execute(listOf(createBuffer(1, usage = MAP_READ or COPY_DST)))
+        val pumping = CountDownLatch(1)
+        pumped.runOn["pumpEvents"] = { pumping.countDown() }
+        pumpedEngine.readBuffer(1, 0, null) {}
+        assertTrue("the self-pump never started", pumping.await(5, TimeUnit.SECONDS))
+
+        pumpedEngine.close()
+
+        // Taking the engine's lock again is what makes the pump thread's writes visible here.
+        pumpedEngine.processEvents()
+        assertEquals("close", pumped.calls.last())
+        Thread.sleep(50)
+        pumpedEngine.processEvents()
+        assertEquals("the pump reached a closed backend", "close", pumped.calls.last())
+    }
+
     // --- Minimal exception handling the engine keeps ---------------------------------------------
 
     @Test

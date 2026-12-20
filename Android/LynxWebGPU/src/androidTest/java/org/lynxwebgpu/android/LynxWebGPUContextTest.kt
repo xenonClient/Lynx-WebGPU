@@ -48,6 +48,30 @@ class LynxWebGPUContextTest {
         }
     }
 
+    /**
+     * What reaches a runtime after `close()` is turned away, not run. A page being torn down keeps
+     * calling for a while — `LynxView.destroy()` does not stop its JS thread at once — and behind the
+     * bindings a closed device is a dead pointer: the batch below used to end the process inside
+     * `GPUDevice.createShaderModule` (SIGSEGV, 0.8.0-rc2).
+     */
+    @Test
+    fun aClosedRuntimeTurnsAwayWhatArrivesLate() {
+        val runtime = LynxWebGPUContext()
+        runtime.close()
+
+        val batch = runtime.execute(
+            listOf(mapOf("op" to "createShaderModule", "id" to 1L, "code" to "@fragment fn main() {}")),
+        )
+        assertEquals("a batch after close() is refused — $batch", false, batch["ok"])
+        assertEquals("the adapter cannot be asked any more", false, runtime.adapterInfo()["ok"])
+
+        // The calls that return nothing: none of them may reach the closed device either.
+        runtime.processEvents()
+        runtime.reset()
+        runtime.attachCanvas("late")
+        runtime.detachCanvas("late")
+    }
+
     @Test
     fun aClosedRuntimeHasNoCanvasesLeft() {
         val runtime = LynxWebGPUContext()

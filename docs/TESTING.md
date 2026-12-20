@@ -212,7 +212,7 @@ Android 런타임(`LynxWebGPUContext` — 엔진 + Dawn)도 **같은 31검사**�
 Swift 스위트를 Metal 런타임에 돌린 호출 기록을 Kotlin 스위트에 재생해 382개 호출이 일치하는 것을 확인했다.
 
 ```zsh
-cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 220개 (호스트 JVM)
+cd Android && ./gradlew :LynxWebGPUCore:test                    # 계약 계층 225개 (호스트 JVM)
 cd Android && ./gradlew :LynxWebGPU:connectedDebugAndroidTest   # 적합성 31검사 + 백엔드 스모크 + 캔버스 합성 (에뮬레이터/기기)
 adb logcat -d -s WebGPUConformance
 ```

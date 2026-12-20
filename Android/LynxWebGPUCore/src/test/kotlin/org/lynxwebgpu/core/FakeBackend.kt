@@ -181,6 +181,9 @@ class FakeBackend(
         pendingWork = false
     }
 
+    /** Only recorded — what must not follow it is the tests' to assert on [calls]. */
+    override fun close() = verb("close")
+
     // --- Batch lifetime --------------------------------------------------------------------------
 
     override fun beginBatch() = verb("beginBatch")

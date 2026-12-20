@@ -64,6 +64,12 @@ iOS에서는 엔진이 래퍼를 놓는 순간 ARC가 하던 일이라 Swift 엔
   (현재 파이프라인, 바인드된 그룹, 열린 패스의 어태치먼트). 닫힌 객체를 JNI에 넘기면 검증 오류가
   아니라 프로세스가 죽는다.
 - `LynxWebGPUContext`도 `close()`해야 한다. 장치와 인스턴스는 네이티브이고 GC가 거두지 않는다.
+- **닫힌 런타임은 뒤늦게 온 호출을 실행하지 않고 돌려보낸다.** 뷰를 파기해도 그 페이지의 JS 스레드는
+  잠시 더 살아서 배치를 보낸다. 바인딩 객체는 `close()` 뒤에도 옛 핸들을 그대로 들고 있어서, 그 배치가
+  장치까지 내려가면 죽은 포인터를 넘기게 된다 (0.8.0-rc2는 이 경로로 `createShaderModule`에서 죽었다).
+  그래서 엔진에 닫힌 상태를 뒀다(`WGPUBackendEngine.close`). 캔버스 해제 · 객체 해제 · 백엔드 닫기를
+  실행 락 안에서 한 번에 하고, 그 뒤에 온 배치에는 오류로 답하며 백엔드를 부르지 않는다. iOS에는 이
+  상태가 없다. 큐에 남은 배치가 런타임을 붙들고 있어서 장치가 먼저 사라지지 않는다.
 
 ### 2-3. 캔버스와 서피스의 수명이 다르다
 
@@ -172,7 +178,7 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 
 ```kotlin
 dependencies {
-    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc1")
+    implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc3")
 
     // Lynx는 **앱이 고른다.** 라이브러리는 Lynx를 컴파일에만 쓰고(compileOnly) 딸려 오지 않는다.
     implementation("org.lynxsdk.lynx:lynx:4.2.0")
@@ -219,6 +225,11 @@ runtime.close()                                 // 장치를 닫는다
 
 `Android/app`의 `DemoActivity`가 이 모양 그대로다.
 
+`runtime.close()` 뒤에 페이지가 보내는 호출은 앱이 막지 않아도 된다. `lynxView.destroy()`가 반환한
+뒤에도 그 페이지의 JS 스레드는 잠시 더 돌면서 배치를 보낸다. 닫힌 런타임은 그 배치를 오류로 돌려보내고
+장치를 건드리지 않는다. 다른 스레드에서 배치가 실행 중이면 `close()`가 그 배치가 끝날 때까지 기다린다
+(§2-2).
+
 엘리먼트의 props · 이벤트 · UI 메서드는 iOS와 같다(`docs/LYNX-INTEGRATION.md` §5): `canvas-id`,
 `pixel-ratio`, `passthrough-touches`, `bindcanvasresize`, `getInfo()`.
 
@@ -251,13 +262,13 @@ adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
 ```zsh
 cd Android
 
-# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (220개)
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (225개)
 ./gradlew :LynxWebGPUCore:test
 
-# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (25개)
+# 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (26개)
 #   DawnConformanceTest   적합성 31검사 (iOS의 Metal · Dawn 런타임이 통과하는 것과 같은 검사)
 #   DawnBackendSmokeTest  백엔드 동사를 직접 부르는 스모크 15개
-#   LynxWebGPUContextTest 런타임 수명 2개
+#   LynxWebGPUContextTest 런타임 수명 3개 (닫힌 뒤에 온 배치를 돌려보내는지 포함)
 #   DawnSpikeTest         바인딩에 대한 전제(오류 콜백이 동기로 온다 등)를 재는 1개
 #   WebGPUCanvasCompositingTest  캔버스 뷰의 투명 합성이 alphaMode를 따르는지 6개 (Lynx 없이)
 ./gradlew :LynxWebGPU:connectedDebugAndroidTest
