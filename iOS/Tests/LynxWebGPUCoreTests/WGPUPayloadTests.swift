@@ -107,4 +107,44 @@ final class WGPUPayloadTests: XCTestCase {
         XCTAssertEqual((owned["commands"] as? [Any])?.count, 0)
         XCTAssertEqual(((owned["nested"] as? [String: Any])?["a"] as? [String: Any])?.count, 0)
     }
+
+    // MARK: - detach — a payload read after the host's call has returned
+
+    func test_detachedPayloadKeepsItsBytesWhenTheHostMemoryIsRewritten() throws {
+        // The hazard itself: an `NSData` that is only a window onto memory someone else owns.
+        let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: 4)
+        defer { storage.deallocate() }
+        for index in 0..<4 { storage[index] = UInt8(index + 1) }
+        let window = NSData(bytesNoCopy: storage, length: 4, freeWhenDone: false)
+        let command: [String: Any] = ["op": "writeBuffer", "buffer": 3, "data": window]
+        let source: [String: Any] = ["commands": [command]]
+
+        let owned = WGPUPayload.detach(source)
+
+        // The host reusing the memory behind the ArrayBuffer after its call has returned.
+        for index in 0..<4 { storage[index] = 0 }
+
+        let decoded = try WGPUValueReader(owned).requiredObjects("commands")
+        XCTAssertEqual(try decoded[0].requiredString("op"), "writeBuffer")
+        XCTAssertEqual(decoded[0].data("data"), Data([1, 2, 3, 4]))
+    }
+
+    func test_detachedPayloadSurvivesTheSourceBeingEmptied() throws {
+        let command = NSMutableDictionary()
+        command["op"] = "writeBuffer"
+        command["buffer"] = 3
+        let commands = NSMutableArray(array: [command])
+        let source = NSMutableDictionary()
+        source["commands"] = commands
+
+        let owned = WGPUPayload.detach(try XCTUnwrap(source as? [String: Any]))
+
+        command.removeAllObjects()
+        commands.removeAllObjects()
+        source.removeAllObjects()
+
+        let decoded = try WGPUValueReader(owned).requiredObjects("commands")
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertEqual(try decoded[0].requiredInt("buffer"), 3)
+    }
 }

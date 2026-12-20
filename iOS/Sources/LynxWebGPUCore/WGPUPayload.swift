@@ -58,4 +58,45 @@ public enum WGPUPayload {
         }
         return value
     }
+
+    // MARK: - For a payload read after the host's call has returned
+
+    /// Moves a dictionary into native containers **and copies its bytes** — for a payload that is
+    /// read after the call that delivered it has returned (a queued batch: `executeAsync`).
+    ///
+    /// `materialize(_:)` is enough while the host's call is still on the stack: it carries a `Data`
+    /// over as is. A queued batch outlives the call, and a `Data` bridged from the host's `NSData`
+    /// shares that object's storage — when the host made it as a window onto the JS engine's
+    /// `ArrayBuffer` memory rather than as a copy, the bytes are gone or rewritten by the time the
+    /// batch runs. Whether the host copies is not something this package may assume, so the bytes
+    /// are copied here, once.
+    public static func detach(_ payload: [String: Any]) -> [String: Any] {
+        var result = [String: Any](minimumCapacity: payload.count)
+        for (key, value) in payload {
+            result[key] = detachValue(value)
+        }
+        return result
+    }
+
+    /// Moves one value, copying bytes. Containers recurse; everything else is carried over as is.
+    public static func detachValue(_ value: Any) -> Any {
+        if let dictionary = value as? [String: Any] {
+            return detach(dictionary)
+        }
+        if let array = value as? [Any] {
+            var result = [Any]()
+            result.reserveCapacity(array.count)
+            for element in array {
+                result.append(detachValue(element))
+            }
+            return result
+        }
+        if let data = value as? Data {
+            return data.withUnsafeBytes { bytes -> Data in
+                guard let base = bytes.baseAddress else { return Data() }
+                return Data(bytes: base, count: bytes.count)
+            }
+        }
+        return value
+    }
 }

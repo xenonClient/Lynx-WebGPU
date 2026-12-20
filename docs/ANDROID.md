@@ -86,7 +86,7 @@ Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의
 | `releaseCanvasSurface(identifier)` | 서피스가 곧 파괴된다. 돌아가기 전에 그 창의 사용을 끝낸다. 캔버스와 설정은 남는다 |
 | `detachCanvas(identifier)` | 엘리먼트가 사라졌다. 캔버스 · 서피스 · 설정을 다 지운다 |
 | `canvasConfiguration(identifier)` | JS가 마지막으로 한 `configure()`. 엘리먼트가 붙을 때 읽는다 (없으면 null) |
-| `setCanvasConfigurationListener(listener)` | `configure()`마다 알린다. JS 스레드에서, 배치 도중에 불린다 |
+| `setCanvasConfigurationListener(listener)` | `configure()`마다 알린다. 배치를 실행하는 스레드(브리지에서는 GPU 스레드)에서, 배치 도중에 불린다 |
 
 서피스가 없는 동안의 동작:
 
@@ -107,7 +107,7 @@ Android에서는 **캔버스(JS가 부르는 이름과 그 설정)와 그 밑의
 알리기만 하고(위 표의 마지막 두 줄), 브리지의 `WebGPUCanvasCompositing`이 뷰에 적용한다:
 
 - `alphaMode: 'opaque'`(기본값이고, `configure()` 전도 같다) → 불투명. `'premultiplied'` → 뒤와 섞인다.
-- 맞추는 시점은 두 가지다. `configure()` 알림(JS 스레드 → 메인 스레드로 넘김)과 뷰가 캔버스 id에
+- 맞추는 시점은 두 가지다. `configure()` 알림(배치를 실행하는 스레드 → 메인 스레드로 넘김)과 뷰가 캔버스 id에
   붙을 때(엘리먼트가 늦게 생김 · `canvas-id` 변경 · 뷰 재생성)다. 붙을 때는 그 순간의 설정을 읽는다.
 - `unconfigure()`와 `reset()`(페이지를 나갈 때, `device.destroy()`)은 뷰를 **그대로 둔다.** 둘 다 화면의
   마지막 프레임을 지우지 않는다. 그런데 뷰만 불투명으로 돌리면 오버레이의 투명한 자리가 까맣게 된다.
@@ -149,8 +149,17 @@ Android의 Vulkan 표면은 `bgra8unorm`을 받지 않는다. `rgba8unorm`이어
 - **캔버스 뷰는 `TextureView`다.** 뷰 계층 안에서 합성되므로 Lynx 엘리먼트와의 겹침 · 스크롤 · 투명이
   iOS의 레이어 기반 캔버스처럼 맞는다. 대가는 프레임마다 GPU 복사 한 번이다. 런타임은 `Surface`만
   받으므로 `SurfaceView`로 바꾸려면 엘리먼트만 고치면 된다.
+- **보류된 틱은 다음 vsync에 다시 보낸다.** `Choreographer`는 화면 주사율로 불리고 요청 주기는 vsync를
+  걸러서 맞춘다. 그 주기를 "마지막으로 **전달한** 틱"부터 센다 — "마지막으로 본 틱"부터 세면, 120Hz
+  화면에서 60fps를 요청했을 때 JS나 GPU가 준비되지 않아 보류한 틱의 다음 기회가 8.3ms가 아니라 16.7ms
+  뒤가 되어 프레임 간격이 16.7 → 33.3ms로 건너뛴다 (25ms 칸이 없다). 60Hz 화면에서는 차이가 없다.
+  iOS는 `CADisplayLink`가 주기를 직접 관리해서 이 코드가 없다.
 - **프레임 틱은 뷰가 화면에 없으면 보내지 않는다.** iOS는 디스플레이 링크가 앱과 함께 멈추지만
   `Choreographer`는 그러지 않는다.
+- **GPU 스레드는 유휴 시 사라지는 단일 스레드 실행기다** (`LynxWebGPUHost.gpuThread`). iOS는 직렬
+  디스패치 큐를 쓴다. 배치를 JS 스레드에서 실행하지 않고 이 스레드에 넣는 이유와 순서 계약은 두
+  플랫폼이 같다 (`docs/ARCHITECTURE.md` §3). 페이로드는 복사하지 않고 넘긴다 — Lynx가 호출마다 새 Java
+  컨테이너를 만들기 때문이다 (iOS는 넘기기 전에 바이트까지 복사한다 — `WGPUPayload.detach`).
 - **오류 문구 속 숫자는 Swift 표기로 찍는다** (`nan` · `1e+20`). 같은 잘못된 값이 두 플랫폼에서 같은
   문구로 읽히게 하려는 것이다.
 
@@ -231,7 +240,7 @@ adb logcat -s LynxWebGPU/Canvas LynxWebGPU/Device Dawn
 ```zsh
 cd Android
 
-# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (213개)
+# 계약 계층 — 호스트 JVM, 에뮬레이터 없이 몇 초 (220개)
 ./gradlew :LynxWebGPUCore:test
 
 # 실제 런타임 — 에뮬레이터나 기기가 붙어 있어야 한다 (25개)
@@ -281,8 +290,12 @@ adb exec-out screencap -p > shot.png
 | 계측 테스트 | 25개 통과 (적합성 31/31 포함) |
 | 투명 합성 (`overlay` 씬) | `premultiplied`에서 캔버스 아래 Lynx 뷰가 비쳐 보이고, `opaque`로 바꾸면 검게 덮이며(명세대로 알파를 무시), 다시 돌리면 비친다. 고치기 전에는 `premultiplied`도 검게 덮였다 |
 | 다른 씬 | `scrollpass` · `triangle` — 오류 없이 그린다 (기본 `opaque`) |
+| 큐 실행 (배치를 GPU 스레드에서) | `triangle` · `cube` · `readback` · `dynamic` · `bundle` · `particles` · `interactive` — 크래시·오류 로그 없이 그린다. `three`는 자체 검증 15/15(`compileAsync` · 버퍼/텍스처 리드백 포함) · 오류 0. `readback`(`mapAsync`)과 `dynamic`(`liveObjectCount`)은 60fps |
+| 큐 실행의 효과 | Snapdragon 695, three.js 후처리 씬(배치 18개/프레임), 디버그 빌드, 해상도 절반: JS 쪽 벽시계 50.1 → 33.8ms(큐 실행) → 24.4ms(틱 단위로 넘기기), fps 19.9 → 23.6~28.2 → 30.2 → 36.0(보류된 틱을 다음 vsync에 다시 보내기 — 프레임의 약 2/3가 25ms 칸으로 옮겨 갔다). 원래 해상도에서는 GPU 한계로 fps는 18.4 → 18.6 그대로다 (`docs/ARCHITECTURE.md` §3) |
 
-60fps 성능과 나머지 씬은 실기기에서 재지 않았다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다. 실기기 폴더블에서 "화면을 전환하면
+나머지 씬은 실기기에서 보지 않았고, 릴리스 빌드의 성능도 재지 않았다. 회전과 폴더블 전환도 에뮬레이터에서만 봤다 —
+**큐 실행을 넣은 뒤에는 에뮬레이터에서도 다시 보지 않았다** (리사이즈를 큐가 빈 프레임 경계까지 미루는
+경로가 새로 생겼다). 실기기 폴더블에서 "화면을 전환하면
 캔버스가 비어 보인다"는 보고가 있었는데, 에뮬레이터에서는 같은 증상이 재현되지 않았다. 그때 찾아
 고친 것은 크기 변화를 씬이 늦게 따라가던 문제(§3-3)이고, 보고된 증상의 원인이 그것인지는 실기기
 로그로 확인해야 한다.

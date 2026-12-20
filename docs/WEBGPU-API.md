@@ -80,7 +80,7 @@ context.unconfigure()        // 다시 configure하기 전까지 그릴 수 없�
   Metal 단언으로 죽는 대신 **그 op 하나가 검증 오류**가 된다 — 프레임은 그대로 present되고, 설정이
   반영된 뒤 프레임부터 정상이다. Dawn 백엔드는 같은 `usage`를 표면 설정에 넘기되, 표면이 지원하지
   않는 비트는 검증 오류로 알리고 뺀다.
-- `getSize()`는 **제출 응답의 `canvases`로 갱신되는 캐시**를 읽는다. 동기 네이티브 조회는
+- `getSize()`는 **캐시**를 읽는다 (배치 결과가 바뀐 크기를 실어 오면 갱신된다). 동기 네이티브 조회는
   캐시가 빌 때만 하므로 프레임 안에서 불러도 왕복이 없다. 캐시는 `configure` 직후와, 네이티브가
   캔버스 변화를 알릴 때(`webgpu:canvaschange` — 회전·폴더블 전환·표면 교체) 빈다. 드로어블 크기는
   웹과 달리 **네이티브 레이아웃이 정하고 실행 중에 바뀐다** — 크기에 맞춰 만든 텍스처는 프레임마다
@@ -498,12 +498,12 @@ try {
 }
 ```
 
-동기 판은 명령만 기록하므로 실패가 **다음 `submit()`의 오류 배열로 늦게** 온다. 비동기 판은
+동기 판은 명령만 기록하므로 실패가 **다음 `submit()` 뒤의 uncaptured 오류로 늦게** 온다. 비동기 판은
 생성을 오류 스코프로 감싸 즉시 제출하고 결과로 Promise를 푼다 — 명세대로 **오류를 디바이스로
 보내지 않고**(전역 `onError`에 안 뜬다) `GPUPipelineError`로 거부한다. `reason`은 셰이더
 번역·컴파일 실패면 `'internal'`, 그 밖은 `'validation'`이다.
 
-대가는 왕복 하나다. 프레임 루프가 아니라 **초기화 경로에서** 쓸 것 (§5의 `popErrorScope`와 같은 이유).
+대가는 결과 이벤트 하나와 그 대기다. 프레임 루프가 아니라 **초기화 경로에서** 쓸 것 (§5의 `popErrorScope`와 같은 이유).
 
 ### 스텐실 상태
 
@@ -746,9 +746,11 @@ pass.drawIndirect(args, 0)
 
 ## 7. 오류 처리
 
-`queue.submit()`은 `{ ok, errors, canvases, objects }`를 돌려준다. 오류는 실행을 멈추지 않고
-누적된다. `objects`는 네이티브에 살아 있는 GPU 객체 수 — 프레임마다 늘고 있다면 어딘가에서
-`destroy()`를 빼먹은 것이다 (`docs/JS-AUTHORING.md` §8).
+`queue.submit()`은 **아무것도 돌려주지 않는다** (명세와 같다). 배치는 네이티브의 GPU 스레드 큐에
+들어가고 `submit()`이 반환된 **뒤에** 실행되기 때문이다 (`docs/ARCHITECTURE.md` §3). 오류는 실행을
+멈추지 않고 누적되어, 배치가 실행된 뒤 아래 통로로 온다. 네이티브에 살아 있는 GPU 객체 수는
+`device.liveObjectCount`로 읽는다 — 프레임마다 늘고 있다면 어딘가에서 `destroy()`를 빼먹은 것이다
+(`docs/JS-AUTHORING.md` §8).
 
 ```js
 device.onError((error, text) => console.error(text))
@@ -792,7 +794,7 @@ if (error) fallBackToSimplePipeline()
 
 - 필터는 `'validation'` · `'out-of-memory'` · `'internal'` 셋이다. 스코프는 **중첩**할 수 있고,
   오류는 **가장 안쪽의 맞는 스코프**가 가져간다. 필터가 안 맞으면 바깥으로 흘러간다.
-- 스코프가 가져간 오류는 `submit()` 반환의 `errors`에도, `device.onError`에도 **가지 않는다**.
+- 스코프가 가져간 오류는 `uncapturederror`에도, `device.onError`에도 **가지 않는다**.
 - 스코프가 돌려주는 것은 **처음 잡힌 오류 하나**다 (명세와 같다).
 - 이 구현의 오류 분류는 넷이라 명세의 셋에 이렇게 붙인다:
   `unsupported`는 `validation`이 잡고(브라우저에서 같은 코드는 유효하거나 validation이다),
@@ -800,8 +802,8 @@ if (error) fallBackToSimplePipeline()
 - **스코프는 `submit()` 경계를 넘어 이어진다** — 디바이스 상태이기 때문이다.
   `push`와 `pop` 사이에 프레임이 몇 개 들어가도 된다.
 - `popErrorScope()`는 `mapAsync`처럼 **즉시 제출한다** (안 그러면 다음 `submit()`까지 Promise가
-  안 풀린다). 그래서 프레임 루프 안에서 부르면 왕복이 하나 는다 — 초기화·진단용 API다.
-  왕복이 느는 것뿐이고 프레임을 깨지는 않는다 (`getCurrentTexture()`로 얻은 뷰는 `present`
+  안 풀린다). 그래서 프레임 루프 안에서 부르면 배치와 결과 이벤트가 하나씩 는다 — 초기화·진단용 API다.
+  횡단이 느는 것뿐이고 프레임을 깨지는 않는다 (`getCurrentTexture()`로 얻은 뷰는 `present`
   전까지 유효하다).
 - **스코프는 `submit()`으로 넘어간 명령만 관측한다.** `GPUCommandEncoder`의 메서드는 명령을
   자기 배열에 모으고 `queue.submit()`에서야 네이티브로 넘어가므로, 인코더 명령을 감싸려면
@@ -818,8 +820,8 @@ if (error) fallBackToSimplePipeline()
 |---|---|
 | `GPUExternalTexture` (`importExternalTexture`) | Lynx에 **비디오** 엘리먼트 핸들이 없다. 다만 WGSL `texture_external` + `textureSampleBaseClampToEdge`는 **지원**하므로, 프레임을 텍스처로 올려 그 자리에 `GPUTextureView`를 묶으면 된다. 정지 이미지는 `createImageBitmap()`이 그 길이다 (§3) |
 | `writeTimestamp` | Metal은 패스 경계에서만 카운터를 샘플링한다 — `timestampWrites`(§6)를 쓸 것 |
-| `device.lost`의 **유실 통지** | iOS/macOS에는 디바이스 손실에 해당하는 사건이 사실상 없다. **속성 자체는 있다** — 웹 코드(`Three.js WebGPUBackend.init()` 등)가 `device.lost.then(...)`을 걸어도 TypeError가 나지 않도록 영원히 pending인 Promise를 준다. **GPU 실행 자체의 실패**(`.outOfMemory`·`.timeout` 등)는 다음 `submit()` 응답에 `backend` 오류로 실려 나온다 |
-| `queue.onSubmittedWorkDone()`의 **시점** | 명세는 GPU가 제출된 작업을 끝냈을 때 resolve한다. 커맨드 스트림에는 완료 통지 통로가 없어 **네이티브에 넘긴 직후** resolve한다 — 이 Promise로 리드백·프레임을 페이싱하는 코드는 브라우저보다 일찍 돈다. GPU를 실제로 기다리는 호출은 `mapAsync()`다 |
+| `device.lost`의 **유실 통지** | iOS/macOS에는 디바이스 손실에 해당하는 사건이 사실상 없다. **속성 자체는 있다** — 웹 코드(`Three.js WebGPUBackend.init()` 등)가 `device.lost.then(...)`을 걸어도 TypeError가 나지 않도록 영원히 pending인 Promise를 준다. **GPU 실행 자체의 실패**(`.outOfMemory`·`.timeout` 등)는 다음 배치의 결과에 `backend` 오류로 실려 나온다 |
+| `queue.onSubmittedWorkDone()`의 **시점** | 명세는 GPU가 제출된 작업을 끝냈을 때 resolve한다. 커맨드 스트림에는 GPU 완료 통지 통로가 없어 **네이티브가 그때까지 넘긴 배치를 전부 실행한 뒤**(인코딩·제출까지 — GPU가 끝낸 뒤가 아니다) resolve한다 — 이 Promise로 리드백·프레임을 페이싱하는 코드는 브라우저보다 일찍 돈다. GPU를 실제로 기다리는 호출은 `mapAsync()`다 |
 | `device.destroy()`의 **범위** | 네이티브 레지스트리는 런타임당 하나라(핸들을 모듈 전체에서 발급) 디바이스별로 지울 수 없다. **마지막 디바이스가 destroy될 때** 전부 지우고, 그 전까지는 destroy된 디바이스의 객체가 네이티브에 남는다. `device.lost`는 명세대로 `reason: 'destroyed'`로 settle된다 |
 | `copyExternalImageToTexture`의 `premultipliedAlpha` · `colorSpace`, 대상 포맷 | 대상은 `rgba8unorm(-srgb)`·`bgra8unorm(-srgb)`만 받는다 (BGRA는 채널을 바꿔 올린다). 명세의 다른 포맷으로의 색 변환과 프리멀티플라이·색공간 변환은 하지 않는다 — 다른 포맷은 `unsupported` 오류, 두 옵션은 무시된다. 프리멀티플라이는 `createImageBitmap({premultiplyAlpha})`에서 정한다 |
 | `colorAttachments`의 `null` 슬롯 · `setBindGroup(i, null)` | 명세는 희소 어태치먼트(`[null, {...}]`)와 바인드 그룹 해제를 허용한다. 둘 다 받지 않는다 — shim에서 TypeError, 스트림에서는 검증 오류 |

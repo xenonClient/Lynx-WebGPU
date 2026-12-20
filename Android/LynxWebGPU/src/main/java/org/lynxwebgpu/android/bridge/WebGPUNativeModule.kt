@@ -19,12 +19,13 @@ import org.lynxwebgpu.core.WGPUValueReader
  * **Its methods must match** `JS/lynx-env.d.ts` and iOS's `WebGPUNativeModule.methodLookup` — the
  * same bundle calls all three by name, and fixing one side only breaks quietly at runtime.
  *
- * **Threading** — Lynx calls module methods on a JS background thread, and we stay on that thread.
- * GPU encoding does not need the main thread, so hopping to main would only contend with UI work and
- * delay frames.
+ * **Threading** — Lynx calls module methods on a JS background thread. A batch is **not run there**:
+ * `executeAsync` hands it to the host's GPU thread and returns, so the JS thread never waits for
+ * decoding, encoding or the GPU (`LynxWebGPUHost.gpuThread`). GPU encoding does not need the main
+ * thread either — hopping there would only contend with UI work and delay frames.
  *
- * `execute` **returns synchronously**. One command array per frame goes in and the result comes
- * straight back, so no callback round trip is needed.
+ * Whatever else touches the runtime and **depends on the batches recorded before it** goes through the
+ * same queue, so it lands in order: `readBuffer`, `shaderCompilationInfo`, `reset`.
  *
  * **Nothing thrown may leave a method.** An exception escaping into Lynx's JNI takes the JS runtime
  * down with it, so each entry point turns a failure into the wire's error payload — the same contract
@@ -39,14 +40,37 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     // --- Command execution -------------------------------------------------------------------
 
     /**
-     * Runs one frame's worth of the command stream.
+     * Queues batches of the command stream and **returns at once, with nothing**.
      *
-     * @param payload `{"commands": [{op: …}, …], "present": Boolean}`
-     * @return `{"ok": Boolean, "errors": [...], "canvases": {...}, …}`
+     * One call carries every batch of a frame tick; they run in array order, each on its own. What a
+     * batch has to report comes back in the `webgpu:batchresult` global event
+     * (`LynxWebGPUHost.reportBatch`) — one event per batch, only when there is something to report.
+     *
+     * **It returns nothing on purpose**, rather than a status. Lynx converts a declared `WritableMap`
+     * return value without a null check (returning `null` aborts the process in
+     * `JavaOnlyMap.getKeys()`), and a returned map is converted to a JS value on the JS thread — the
+     * cost this method exists to take off it.
+     *
+     * @param payload `{"batches": [{"commands": [{op: …}, …], "present": Boolean, "batch": Int,
+     *   "recorder": Int, "reply": Boolean}, …]}` — `batch` and `recorder` come back as the event's
+     *   tags, `reply` asks for the event even when the batch has nothing to report.
      */
     @LynxMethod
-    fun execute(payload: ReadableMap?): WritableMap = guarded { host ->
-        host.runtime.execute(LynxValues.toMap(payload))
+    fun executeAsync(payload: ReadableMap?) {
+        val host = this.host
+        if (host == null) {
+            // No host means no view to send a result to either — the log is the only channel left.
+            WGPULog.bridge.error(
+                "NativeModules.WebGPU.executeAsync: the WebGPU host is not connected — check " +
+                    "LynxWebGPU.register(builder, host) and host.attach(lynxView)"
+            )
+            return
+        }
+        try {
+            host.executeQueued(LynxValues.toMap(payload))
+        } catch (error: Throwable) {
+            WGPULog.bridge.error("NativeModules.WebGPU.executeAsync: $error")
+        }
     }
 
     /** The device info and limits `navigator.gpu.requestAdapter()` uses. */
@@ -58,7 +82,8 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     fun shaderCompilationInfo(params: ReadableMap?): WritableMap = guarded { host ->
         val handle = WGPUValueReader(LynxValues.toMap(params)).optionalInt("module")
             ?: return@guarded WGPUAssetLoading.failure(WGPUError.validation("a module handle is required"))
-        host.runtime.shaderCompilationInfo(handle)
+        // After the batches already queued — the module this asks about may still be in one of them.
+        host.afterQueued { host.runtime.shaderCompilationInfo(handle) }
     }
 
     /** The canvas's current pixel size. Used to compute viewport and projection matrices. */
@@ -66,6 +91,8 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     fun canvasInfo(params: ReadableMap?): WritableMap = guarded { host ->
         val identifier = LynxValues.toMap(params)["canvas"] as? String
             ?: return@guarded WGPUAssetLoading.failure(WGPUError.validation("a canvas name is required"))
+        // Not in queue order: the size is the surface's, which no batch changes — and the host has
+        // already applied a resize before it tells the shim to ask (`webgpu:canvaschange`).
         host.runtime.canvasInfo(identifier)
     }
 
@@ -78,7 +105,21 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
             reply(WGPUAssetLoading.failure(WGPUError.validation("a buffer handle is required")))
             return@guardedAsync
         }
-        host.runtime.readBuffer(handle, reader.int("offset", 0), reader.optionalInt("size"), reply)
+        val offset = reader.int("offset", 0)
+        val size = reader.optionalInt("size")
+        // In queue order: the shim flushes what it has recorded and then asks to read, and the read
+        // must see the buffer as those batches leave it.
+        host.enqueue {
+            try {
+                host.runtime.readBuffer(handle, offset, size, reply)
+            } catch (error: WGPUError) {
+                reply(WGPUAssetLoading.failure(error))
+            } catch (error: Throwable) {
+                // The reply is what settles JS's `mapAsync()` Promise — it must go out whatever happened.
+                WGPULog.bridge.error("NativeModules.WebGPU.readBuffer: $error")
+                reply(WGPUAssetLoading.failure(WGPUError.backend("the WebGPU bridge failed: $error")))
+            }
+        }
     }
 
     // --- Assets ------------------------------------------------------------------------------
@@ -169,7 +210,8 @@ class WebGPUNativeModule(context: Context, param: Any?) : LynxModule(context, pa
     /** Discards every GPU object (page exit, hot reload). */
     @LynxMethod
     fun reset(): WritableMap = guarded { host ->
-        host.runtime.reset()
+        // After the batches already queued, so none of them runs against the emptied runtime.
+        host.afterQueued { host.runtime.reset() }
         OK
     }
 

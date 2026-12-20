@@ -1,5 +1,5 @@
 /**
- * Resource lifetime — automatic release via GC (FinalizationRegistry) and the objects count coming through.
+ * Resource lifetime — automatic release via GC (FinalizationRegistry), and what `submit()` returns.
  *
  * The GC tests need `node --expose-gc` (`npm test` turns it on). If the engine does not meet the
  * conditions they are skipped — automatic release is itself "a safety net that turns on where supported".
@@ -87,11 +87,12 @@ test('a swapchain texture and its views are not targets for automatic GC release
   assert.deepEqual(leaked, [], 'native reclaims frame-scoped handles — no destroy may be sent');
 });
 
-test('the native live object count (objects) comes through on the submit result', async () => {
+test('submit returns nothing — the batch is queued, not run in place', async () => {
+  // Spec shape. The result the old synchronous bridge returned here (`objects`, `commandCount`) no longer
+  // exists at this point in time: the batch has not run yet when `submit()` returns.
   installNativeMock({ executeResult: { ok: true, commandCount: 1, objects: 7 } });
   const device = await makeDevice();
   device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM });
 
-  const result = device.queue.submit([]);
-  assert.equal(result.objects, 7);
+  assert.equal(device.queue.submit([]), undefined);
 });

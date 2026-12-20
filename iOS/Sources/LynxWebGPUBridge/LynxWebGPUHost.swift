@@ -33,10 +33,35 @@ public final class LynxWebGPUHost: NSObject {
     /// running, so a frame JS is in the middle of building never has the canvas resized under it
     /// (see `WGPUCanvasResizeGate`).
     private let resizeGate = WGPUCanvasResizeGate()
+    /// How far JS may record ahead of `gpuQueue` — one frame (see `WGPUFrameQueueGate`). It decides
+    /// when the shim's ack reaches `tickGate`, now that "JS finished the frame" and "the frame has
+    /// run" are two different moments.
+    private let queueGate = WGPUFrameQueueGate()
+
+    /// The queue that executes batches — **the JS thread only hands them over** (`executeAsync`).
+    ///
+    /// Decoding, validation, encoding and the GPU submission all happen in `runtime.execute`. Run on
+    /// the JS thread they held it for the whole of every batch, which is time the page's own JS could
+    /// not use (measured on Android: 18 of 53 ms a frame on a multi-pass scene). Here they run beside it.
+    ///
+    /// **Serial, in arrival order** — that is what keeps the command stream's ordering contract (a
+    /// batch = its queue writes + one submit, batches in sequence: `docs/COMMAND-STREAM.md` §3-5)
+    /// without the stream knowing anything changed. Everything else that must land after the batches
+    /// recorded before it goes through the same queue (`enqueue`, `afterQueued`).
+    private let gpuQueue = DispatchQueue(label: "org.lynxwebgpu.gpu", qos: .userInteractive)
+
+    /// The size of each canvas as last reported to JS in a batch result. Touched on `gpuQueue` only.
+    private var reportedCanvasSizes: [String: [Int]] = [:]
 
     /// The global event that tells the shim what it cached about a canvas (its size, its current
     /// texture) is stale. Payload: `{canvas}`.
     private static let canvasChangeEvent = "webgpu:canvaschange"
+
+    /// The global event that carries what a queued batch had to report (`docs/COMMAND-STREAM.md` §2).
+    private static let batchResultEvent = "webgpu:batchresult"
+
+    /// How long `detach()` waits for the batches still queued before resetting anyway.
+    private static let detachDrainTimeout: DispatchTimeInterval = .milliseconds(500)
 
     /// Where the name from JS's `loadAsset(name)` is resolved into bytes. Swap it and the app decides
     /// the resolution rules and the access scope (see `WGPUAssetProvider`).
@@ -69,12 +94,18 @@ public final class LynxWebGPUHost: NSObject {
             // would have JS build a frame and stall **the entire JS thread** at nextDrawable() —
             // dropping the frame is better. Once a completion returns it resumes from the next tick.
             guard self.runtime.isReadyForNextFrame else { return false }
+            // A resize is waiting for this frame boundary, but JS may be a frame ahead of the GPU
+            // queue (see `queueGate`): the frame it last recorded can still be executing. Resizing now
+            // would change the canvas under that frame — the failure the resize gate exists to
+            // prevent — so the boundary waits until everything recorded has run. JS holds no frame
+            // event while it waits, so nothing new is recorded; this costs a resize a tick or two.
+            if self.resizeGate.deferredCount > 0 && self.queueGate.queuedFrameCount > 0 { return false }
             // When the JS thread is the slow side, skip the tick until the previous frame event
             // is acknowledged (rAF semantics) — at most one frame event waits in the JS queue,
             // and input events interleave between frames instead of queuing behind stale ticks.
             guard self.tickGate.shouldSend(at: timestamp) else { return false }
             // The frame boundary: JS has acknowledged the previous frame and has not started this
-            // one. The resizes layout reported since go in here, and JS hears of them **before** the
+            // one (and, when a resize is waiting, the GPU queue has finished it — see above). The resizes layout reported since go in here, and JS hears of them **before** the
             // frame event, so this frame is built for the size the surface now has.
             self.applyResizes(self.resizeGate.takeDeferred())
             self.lynxView?.sendGlobalEvent("webgpu:frame", withParams: [[
@@ -88,6 +119,16 @@ public final class LynxWebGPUHost: NSObject {
     /// Call when leaving the page — stops the display link and discards GPU objects.
     public func detach() {
         stopFrameLoop()
+        // The batches still queued run first, so the reset does not land in the middle of the page's
+        // last frame. Bounded: a GPU queue that is stuck must not hold the main thread. Past the bound
+        // the reset goes ahead (the runtime serializes it against the running batch) and what is left
+        // in the queue fails on its missing handles, reported to a page that is gone.
+        let drained = DispatchSemaphore(value: 0)
+        gpuQueue.async { [weak self] in
+            self?.reportedCanvasSizes.removeAll()
+            drained.signal()
+        }
+        _ = drained.wait(timeout: .now() + Self.detachDrainTimeout)
         runtime.reset()
         resizeGate.reset()
         lynxView = nil
@@ -112,6 +153,7 @@ public final class LynxWebGPUHost: NSObject {
         // The debtor of a previous loop's tick may be gone (its listener was removed) — carrying
         // the old debt over would stall the new loop's first tick by a full timeout.
         tickGate.reset()
+        queueGate.reset()
         // Also resets the delta's origin (the last tick sent to JS) — the new link's first delta is 0.
         ticker.start(preferredFramesPerSecond: preferredFramesPerSecond)
         // On the main thread, like the ticker's own start — in order with the layout callbacks there.
@@ -123,6 +165,7 @@ public final class LynxWebGPUHost: NSObject {
     public func stopFrameLoop() {
         ticker.stop()
         tickGate.reset()
+        queueGate.reset()
         // No frame boundary is coming any more — a resize held for one is applied now.
         onMain { [weak self] in
             guard let self else { return }
@@ -131,9 +174,98 @@ public final class LynxWebGPUHost: NSObject {
     }
 
     /// The shim's ack at the end of one frame callback (`NativeModules.WebGPU.frameHandled`) —
-    /// presents included, idle ticks included. Clears the tick gate so the next tick may go.
+    /// presents included, idle ticks included.
+    ///
+    /// JS has finished **recording** the frame; its batches may still be waiting on `gpuQueue`. The
+    /// tick gate is cleared now if JS is within its allowance (`queueGate` — one frame ahead), and
+    /// otherwise when the GPU queue has caught up: the task queued here runs after the frame's last
+    /// batch, which is what "this frame has executed" means.
     public func frameTickHandled() {
-        tickGate.acknowledge()
+        let queueGate = self.queueGate
+        let tickGate = self.tickGate
+        if queueGate.frameRecorded() { tickGate.acknowledge() }
+        gpuQueue.async {
+            if queueGate.frameExecuted() { tickGate.acknowledge() }
+        }
+    }
+
+    // MARK: - The batch queue
+
+    /// Runs `task` on `gpuQueue`, after everything queued before it. Returns at once.
+    func enqueue(_ task: @escaping () -> Void) {
+        gpuQueue.async(execute: task)
+    }
+
+    /// Runs `task` on `gpuQueue` after everything queued before it **and waits for its result** — for
+    /// a synchronous query whose answer depends on what JS has already recorded (a shader module's
+    /// diagnostics). The caller is held for as long as the queue takes to drain, so this is not for
+    /// anything a frame does routinely.
+    ///
+    /// Call it from the JS thread only — never from the main thread (a stuck queue would freeze the
+    /// UI) and never from `gpuQueue` itself (it would wait on itself).
+    func afterQueued<T>(_ task: () -> T) -> T {
+        gpuQueue.sync(execute: task)
+    }
+
+    /// Queues the batches of one bridge call (`NativeModules.WebGPU.executeAsync`) — as **one task**,
+    /// run in array order. The shim sends a whole frame tick's batches in one call, so the GPU queue is
+    /// woken once a frame rather than once a batch; each batch is still executed and reported on its
+    /// own, exactly as if it had crossed alone.
+    ///
+    /// The request is **detached on the calling (JS) thread** before the hand-over: the dictionary
+    /// Lynx passed is a window onto objects it owns and may reuse once this call returns, bytes
+    /// included (`WGPUPayload.detach`).
+    func executeQueued(_ request: [String: Any]) {
+        let owned = WGPUPayload.detach(request)
+        guard let batches = owned["batches"] as? [Any] else {
+            // No batch means no batch number to answer under — the log is the only channel.
+            WGPULog.bridge.error("NativeModules.WebGPU.executeAsync: `batches` (an array of batches) is required")
+            return
+        }
+        let runtime = self.runtime
+        gpuQueue.async { [weak self] in
+            for entry in batches {
+                guard let batch = entry as? [String: Any] else { continue }
+                // The batch runs even if the host is gone by now — its `destroy` commands still count.
+                let result = runtime.execute(batch)
+                self?.reportBatch(payload: batch, result: result)
+            }
+        }
+    }
+
+    /// Sends what a batch has to say back to JS — the `webgpu:batchresult` global event.
+    /// **A batch with nothing to say sends nothing**: no error, no popped error scope, no canvas whose
+    /// size differs from the last one reported, and no `reply` asked for. That is the steady state of
+    /// a frame loop, and it is what keeps the result channel off the bridge.
+    ///
+    /// Runs on `gpuQueue`.
+    private func reportBatch(payload: [String: Any], result: [String: Any]) {
+        let errors = result["errors"]
+        let scopes = result["errorScopes"]
+        var changedCanvases: [String: Any] = [:]
+        if let canvases = result["canvases"] as? [String: [String: Any]] {
+            for (canvas, size) in canvases {
+                let measured = [(size["width"] as? Int) ?? 0, (size["height"] as? Int) ?? 0]
+                if reportedCanvasSizes[canvas] != measured {
+                    reportedCanvasSizes[canvas] = measured
+                    changedCanvases[canvas] = size
+                }
+            }
+        }
+        let asked = (payload["reply"] as? Bool) ?? false
+        guard asked || errors != nil || scopes != nil || !changedCanvases.isEmpty else { return }
+
+        var report: [String: Any] = [:]
+        if let batch = payload["batch"] { report["batch"] = batch }
+        if let recorder = payload["recorder"] { report["recorder"] = recorder }
+        if let errors { report["errors"] = errors }
+        if let scopes { report["errorScopes"] = scopes }
+        if !changedCanvases.isEmpty { report["canvases"] = changedCanvases }
+        // The live object count rides along whenever a result is sent — never a reason to send one.
+        if let objects = result["objects"] { report["objects"] = objects }
+        DispatchQueue.main.async { [weak self] in
+            self?.lynxView?.sendGlobalEvent(LynxWebGPUHost.batchResultEvent, withParams: [report])
+        }
     }
 
     // MARK: - Canvas registration
@@ -142,7 +274,7 @@ public final class LynxWebGPUHost: NSObject {
     /// That is what leaves the element code unchanged when the backend is swapped.
     ///
     /// The canvas calls come through the host rather than going straight to the runtime for two
-    /// things the runtime cannot do: tell JS (it has no channel to JS outside a batch response), and
+    /// things the runtime cannot do: tell JS (it has no channel to JS outside a batch result), and
     /// choose the moment a resize is applied (only the frame ticker knows where a frame boundary is).
     func attachCanvas(identifier: String, layer: CAMetalLayer) {
         // A new surface — whatever size the old one had says nothing about this one.

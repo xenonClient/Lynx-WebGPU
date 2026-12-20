@@ -176,9 +176,11 @@ function setup({ device, context, format, report }: SceneContext, bundledRef: { 
 
     pass.end()
 
-    // What submit returns is the number of commands native **actually received** (not an estimate).
-    const result = device.queue.submit([encoder.finish()])
-    const count = result && result.commandCount ? result.commandCount : 0
+    // The number of commands this frame puts on the stream — counted where they are recorded, so it
+    // is what native receives (`submit()` returns nothing: the batch is queued, not run in place).
+    const commandBuffer = encoder.finish()
+    const count = commandBuffer.commands.length
+    device.queue.submit([commandBuffer])
     if (count !== lastReported) {
       lastReported = count
       report(

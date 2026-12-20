@@ -9,7 +9,7 @@ import { GPUTextureUsage } from '../webgpu.js'
  * Now it rides the queue order via staging plus a blit (the staging is pooled and reused too), so a
  * 128×128 RGBA (64KB) upload every frame does not stall the frame. The bytes cross as an ArrayBuffer as they are.
  *
- * The HUD's live object count is the `objects` from the submit response — staying constant across frames is normal
+ * The HUD's live object count is `device.liveObjectCount`, read after `queue.onSubmittedWorkDone()` — staying constant across frames is normal
  * (docs/JS-AUTHORING.md §8).
  */
 const SHADER = /* wgsl */ `
@@ -136,11 +136,16 @@ function setup({ device, context, format, report }: SceneContext) {
     pass.setBindGroup(0, bindGroup)
     pass.draw(3)
     pass.end()
-    const result = device.queue.submit([encoder.finish()])
+    device.queue.submit([encoder.finish()])
 
-    // A constant live object count means there is no missing destroy on the frame path.
-    if (++frames % 120 === 0 && result && typeof result.objects === 'number') {
-      report(`${result.objects} live GPU objects · ${(SIZE * SIZE * 4) / 1024}KB uploaded per frame`)
+    // A constant live object count means there is no missing destroy on the frame path. The count
+    // comes with a batch result, and a clean batch sends none — so one is asked for now and then.
+    if (++frames % 120 === 0) {
+      device.queue.onSubmittedWorkDone().then(() => {
+        if (typeof device.liveObjectCount === 'number') {
+          report(`${device.liveObjectCount} live GPU objects · ${(SIZE * SIZE * 4) / 1024}KB uploaded per frame`)
+        }
+      })
     }
   }
 }
