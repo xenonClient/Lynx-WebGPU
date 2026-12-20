@@ -33,6 +33,7 @@ package org.lynxwebgpu.core
  *    lets go of its wrapper. The JVM bindings have no finalizer: a native reference lives until
  *    `close()` is called. So every object a backend hands the engine is a [Object], and the engine
  *    calls [Object.release] exactly once when the handle is destroyed, expires, or the device is reset.
+ *    The backend itself ends the same way — [close], the last verb the engine calls.
  * 3. **A canvas's platform surface comes and goes.** An Android `Surface` is destroyed whenever the
  *    app is backgrounded. The engine keeps the canvas and its configuration, releases the backend
  *    surface, and builds a new one with [makeSurface] when the platform hands over the next.
@@ -105,6 +106,19 @@ interface WGPUBackend {
 
     /** On discarding the device (`reset`) — drop mid-frame state (acquired surface textures, encoders, …). */
     fun reset()
+
+    /**
+     * The end of the backend's life — drops the device and everything else it holds natively.
+     *
+     * **The last verb.** The engine calls it exactly once (`WGPUBackendEngine.close`), under the
+     * execution lock like every other verb, after `reset()` and after every object and surface it held
+     * has had its `release()` — and calls no verb afterwards, whatever still arrives from a page that is
+     * going away. Completions still waiting are settled before it returns, as in `reset()`.
+     *
+     * No iOS counterpart, for the reason [Object.release] has none: there the backend's `deinit` runs
+     * when its last reference goes, and a batch still queued holds one.
+     */
+    fun close()
 
     // --- Batch lifetime ----------------------------------------------------------------------
 

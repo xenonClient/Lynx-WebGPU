@@ -31,7 +31,7 @@ import kotlin.concurrent.withLock
  *
  * The Kotlin counterpart of iOS's `WGPUBackendEngine`
  * (`iOS/Sources/LynxWebGPUCore/WGPUBackendEngine.swift`). Function names, state names and error text
- * are kept the same so the two can be read side by side when an op is added. Four things differ:
+ * are kept the same so the two can be read side by side when an op is added. Five things differ:
  *
  * ## 1. It assumes a backend that validates natively
  *
@@ -71,6 +71,13 @@ import kotlin.concurrent.withLock
  * as a `backend` error and the batch carries on, and the calls that have no command to attach to are
  * guarded one by one. Outside a batch — the canvas calls and the pump, which return nothing — a
  * failure goes to the deferred queue and rides out in the next batch's `errors`.
+ *
+ * ## 5. It has an end
+ *
+ * The backend's device is native and has to be closed, and a closed binding object is a dead pointer.
+ * So the engine has a last state (`close()`), entered under the execution lock, after which no entry
+ * reaches the backend — a page being torn down keeps calling for a while. On iOS a queued batch
+ * simply keeps the backend alive.
  *
  * @param frameCoordinator In-flight frame accounting — present timing and saturation.
  *   Backend-independent policy, so the engine drives it.
@@ -237,6 +244,23 @@ class WGPUBackendEngine(
     /** How many batches are running on this thread's lock (more than one only through re-entry). */
     private var batchDepth = 0
 
+    // --- Lifetime — see `close()` -------------------------------------------------------------
+
+    /**
+     * The backend is closed: no verb may be called any more. Written under `executionLock`, and every
+     * entry that could reach the backend reads it **there** — after whatever batch was running has
+     * finished. (Volatile only for `attachCanvas`, which looks without that lock.)
+     */
+    @Volatile
+    private var closed = false
+
+    /** `close()` arrived from inside a running batch — it happens when that batch ends. Under `executionLock`. */
+    private var closeRequested = false
+
+    /** What every entry answers with once the engine is closed. */
+    private fun closedError(): WGPUError =
+        WGPUError.backend("the WebGPU runtime is closed — its device is gone and nothing runs on it any more")
+
     init {
         val capabilities = backend.capabilities
         require(capabilities.validatesNatively && capabilities.supportsNativeRenderBundles) {
@@ -258,6 +282,8 @@ class WGPUBackendEngine(
      * builds fresh Java containers for every call, so the payload is read as it is.
      */
     override fun execute(payload: Map<String, Any?>): Map<String, Any?> = executionLock.withLock {
+        // A batch from a page that is going away, arriving after `close()` — see there.
+        if (closed) return WGPUBatchResult.failure(listOf(closedError()))
         val reader = WGPUValueReader(payload)
         val commands = try {
             reader.requiredObjects("commands")
@@ -274,6 +300,9 @@ class WGPUBackendEngine(
             WGPUBatchResult.failure(
                 listOf(WGPUError.backend("the batch could not be finished — ${describe(error)}"))
             )
+        } finally {
+            // A `close()` that arrived from inside this batch: it has now made its last backend call.
+            if (closeRequested && batchDepth == 0) shutDown()
         }
     }
 
@@ -2356,10 +2385,14 @@ class WGPUBackendEngine(
 
     // --- WebGPURuntime: queries and async -----------------------------------------------------
 
-    override fun adapterInfo(): Map<String, Any?> = executionLock.withLock { backend.adapterInfo() }
+    /** Once the engine is closed this is the failure shape instead — the shim's `requestAdapter()` reads it as "no adapter". */
+    override fun adapterInfo(): Map<String, Any?> = executionLock.withLock {
+        if (closed) WGPUAssetLoading.failure(closedError()) else backend.adapterInfo()
+    }
 
     /** `GPUShaderModule.getCompilationInfo()` — that module's compilation diagnostics. */
     override fun shaderCompilationInfo(handle: Long): Map<String, Any?> = executionLock.withLock {
+        if (closed) return WGPUAssetLoading.failure(closedError())
         val module = registry.peek(WGPUHandle(handle)) as? WGPUEngineShaderModule
             ?: return WGPUAssetLoading.failure(
                 WGPUError.validation("GPUShaderModule #$handle does not exist")
@@ -2395,15 +2428,19 @@ class WGPUBackendEngine(
      * writes the mapping back.
      */
     override fun readBuffer(handle: Long, offset: Long, size: Long?, completion: (Map<String, Any?>) -> Unit) {
-        val target = try {
-            registry.lookup<WGPUEngineBuffer>(WGPUHandle(handle), "GPUBuffer")
-        } catch (error: WGPUError) {
-            completion(WGPUAssetLoading.failure(error))
-            return
-        }
         // A rejection is delivered with the lock released; a result is delivered by the completion
         // wrapper, whenever the backend calls it.
+        //
+        // The handle is resolved **under the lock**, like a command's. (iOS resolves it first: there
+        // the wrapper keeps its buffer alive. Here a `reset()` or `close()` on another thread releases
+        // the buffer under this lock, and a wrapper looked up before it would reach the backend dead.)
         val rejection = executionLock.withLock {
+            if (closed) return@withLock closedError()
+            val target = try {
+                registry.lookup<WGPUEngineBuffer>(WGPUHandle(handle), "GPUBuffer")
+            } catch (error: WGPUError) {
+                return@withLock error
+            }
             beginMapping(target, WGPUHandle(handle), offset, size, completion)
         }
         if (rejection != null) completion(WGPUAssetLoading.failure(rejection))
@@ -2555,11 +2592,15 @@ class WGPUBackendEngine(
         while (true) {
             val outstanding: Int
             val exhausted: Boolean
+            val ended: Boolean
             executionLock.withLock {
                 outstanding = pendingReadbacks
                 spins += 1
                 exhausted = spins >= readbackPumpMaxSpins
-                if (outstanding > 0 && !exhausted) {
+                // A closed engine has nothing left to pump: the backend settled what was waiting on
+                // its way out, and no verb may follow `close()`.
+                ended = closed
+                if (outstanding > 0 && !exhausted && !ended) {
                     reportingLater { backend.pumpEvents() }
                 } else {
                     // We put it down here — the outstanding counter is **deliberately left alone.**
@@ -2568,7 +2609,7 @@ class WGPUBackendEngine(
                     readbackPumpRunning = false
                 }
             }
-            if (outstanding == 0) return
+            if (outstanding == 0 || ended) return
             if (exhausted) {
                 WGPULog.runtime.error(
                     "Stopping the readback self-pump — $outstanding outstanding completion(s) did not " +
@@ -2603,9 +2644,12 @@ class WGPUBackendEngine(
      * `destroy`, `reset` — drops only this context's hold; the backend texture is shared and outlives
      * it while other contexts hold it, so the engine **never calls `release()` on it**
      * (`WGPUEngineTexture.release`). Whoever imported it owns releasing it.
+     *
+     * @throws WGPUError when the engine is closed — nothing is registered.
      */
     fun registerSharedTexture(raw: WGPUBackend.Texture, handle: Long, format: WGPUTextureFormat, size: WGPUExtent3D) {
         executionLock.withLock {
+            if (closed) throw closedError()
             register(
                 WGPUEngineTexture(raw = raw, format = format, size = size, sampleCount = 1, isShared = true),
                 WGPUHandle(handle),
@@ -2649,7 +2693,10 @@ class WGPUBackendEngine(
         // The decoded size is capped at what a texture can hold — a resize to 2^31 overflows the
         // row arithmetic, and a decoder-bomb header asks for an allocation no heap can give.
         val maxDimension = try {
-            executionLock.withLock { limit("maxTextureDimension2D", 8192) }
+            executionLock.withLock {
+                if (closed) throw closedError()
+                limit("maxTextureDimension2D", 8192)
+            }
         } catch (error: Exception) {
             return fail(wireError(error))
         }
@@ -2672,6 +2719,8 @@ class WGPUBackendEngine(
                     val outcome = try {
                         val bitmap = decoder.decode(bytes, decodeOptions)
                         executionLock.withLock {
+                            // The engine may have been closed while this was decoding.
+                            if (closed) throw closedError()
                             register(bitmap, WGPUHandle(handle))
                             releaseDiscarded()
                         }
@@ -2746,6 +2795,9 @@ class WGPUBackendEngine(
      * element (see there) — and is left as it is, configuration included.
      */
     override fun attachCanvas(identifier: String) {
+        // Read without the execution lock, so this never waits out a batch. An attach that slips past
+        // a `close()` leaves an entry nothing will use — every call that would is turned away there.
+        if (closed) return
         canvasLock.withLock {
             if (identifier !in canvases) canvases[identifier] = CanvasEntry(null, false, null)
         }
@@ -2760,6 +2812,8 @@ class WGPUBackendEngine(
     override fun setCanvasSurface(identifier: String, surface: Any, width: Long, height: Long) {
         if (!isUsableDrawableSize(width, height)) return
         executionLock.withLock {
+            // No device to build a surface on. The platform surface stays the element's, untouched.
+            if (closed) return
             // Take the surface that was there, leaving the canvas and what JS configured in place.
             // A surface can arrive for a canvas nobody attached; it is taken in all the same.
             val previous = canvasLock.withLock {
@@ -2806,6 +2860,8 @@ class WGPUBackendEngine(
      */
     override fun releaseCanvasSurface(identifier: String) {
         executionLock.withLock {
+            // `close()` already released every surface — the promise above is kept.
+            if (closed) return
             val surface = canvasLock.withLock {
                 val entry = canvases[identifier] ?: return@withLock null
                 canvases[identifier] = CanvasEntry(null, entry.pacesFrames, entry.configuration)
@@ -2842,6 +2898,7 @@ class WGPUBackendEngine(
             throw WGPUError.validation("the offscreen canvas size is not valid (${width}x$height)")
         }
         executionLock.withLock {
+            if (closed) throw closedError()
             val creation = backend.makeOffscreenSurface(identifier, width, height)
             registerSurface(creation.surface, identifier, creation.pacesFrames)
         }
@@ -2861,9 +2918,13 @@ class WGPUBackendEngine(
      *
      * It replaces the whole entry, as on iOS: a surface registered this way starts unconfigured. A
      * surface that was there before is released, after the frame acquired from it is given up.
+     *
+     * @throws WGPUError when the engine is closed — the surface is not taken, and stays the caller's
+     *   to release.
      */
     fun registerSurface(surface: WGPUBackend.Surface, identifier: String, pacesFrames: Boolean) {
         executionLock.withLock {
+            if (closed) throw closedError()
             val previous = canvasLock.withLock {
                 canvases.put(identifier, CanvasEntry(surface, pacesFrames, null))?.raw
             }
@@ -2889,6 +2950,9 @@ class WGPUBackendEngine(
         // Under the execution lock: this can come from any thread (the element's teardown), while the
         // frame bookkeeping and the backend are otherwise only touched by `execute`.
         executionLock.withLock {
+            // A canvas that outlived `close()` (an element torn down after its runtime) held nothing:
+            // every surface went then.
+            if (closed) return
             abandonFrame(identifier)
             discard(removed?.raw)
             releaseDiscarded()
@@ -2906,6 +2970,7 @@ class WGPUBackendEngine(
     override fun resizeCanvas(identifier: String, width: Long, height: Long) {
         if (!isUsableDrawableSize(width, height)) return
         executionLock.withLock {
+            if (closed) return
             val surface = surfaceEntry(identifier)?.raw ?: return
             reportingLater { backend.resizeSurface(surface, width, height) }
         }
@@ -2928,6 +2993,7 @@ class WGPUBackendEngine(
         get() = canvasLock.withLock { canvases.keys.sorted() }
 
     override fun canvasInfo(identifier: String): Map<String, Any?> = executionLock.withLock {
+        if (closed) return WGPUAssetLoading.failure(closedError())
         val entry = surfaceEntry(identifier)
             ?: return WGPUAssetLoading.failure(
                 WGPUError.validation(
@@ -2958,6 +3024,7 @@ class WGPUBackendEngine(
     }
 
     override fun readCanvasPixels(identifier: String): WGPUPixelReadback = executionLock.withLock {
+        if (closed) throw closedError()
         val surface = surfaceEntry(identifier)?.raw
             ?: throw WGPUError.validation(
                 "canvas '$identifier' is not an offscreen surface — its pixels cannot be read"
@@ -2986,7 +3053,8 @@ class WGPUBackendEngine(
     override fun processEvents() {
         if (!executionLock.tryLock()) return
         try {
-            reportingLater { backend.pumpEvents() }
+            // A frame loop the leaving page restarted can still tick after `close()`.
+            if (!closed) reportingLater { backend.pumpEvents() }
         } finally {
             executionLock.unlock()
         }
@@ -3009,6 +3077,8 @@ class WGPUBackendEngine(
      */
     override fun reset() {
         executionLock.withLock {
+            // Nothing is left to discard, and the backend may not be called.
+            if (closed) return
             for (`object` in registry.removeAll()) {
                 if (pendingReleaseSet.add(`object`)) pendingReleases.add(`object`)
             }
@@ -3033,6 +3103,60 @@ class WGPUBackendEngine(
             gpuFailures.drain()
             reportingLater { backend.reset() }
             releaseDiscarded()
+        }
+    }
+
+    /**
+     * Ends the engine's life: every canvas is detached, every GPU object discarded, and then the
+     * backend itself is closed (`WGPUBackend.close`) — **in one critical section**, so a batch running
+     * on another thread finishes first and one that arrives afterwards finds the engine closed.
+     *
+     * **From then on every entry turns its caller away without touching the backend**: a batch answers
+     * with a top-level failure, a query or an asynchronous call with the same error, and the calls
+     * that return nothing do nothing. That is this engine's to guarantee, not the caller's to arrange.
+     * The page whose runtime this is can still be calling: Lynx stops a view's JS thread some time
+     * after `LynxView.destroy()` returns, so batches keep arriving on the host's GPU thread — and
+     * behind the bindings a closed device is a dead pointer, not a validation error. (0.8.0-rc2 had
+     * no such state; a `createShaderModule` that arrived after the close ended the process.)
+     *
+     * **The canvases go first.** `reset()` deliberately leaves them alone — a canvas belongs to the UI
+     * tree, not to the page's GPU objects — so a surface still held here would never get its
+     * `release()` once the device under it is gone: its swapchain and its hold on the native window
+     * would simply be abandoned. Elements normally detach themselves before this is called (the view
+     * is destroyed first); this covers the ones that have not, and an offscreen canvas has no element
+     * to do it at all.
+     *
+     * Called from inside a running batch — out of a callback that batch itself ran — it takes effect
+     * when the batch has made its last backend call.
+     *
+     * Idempotent. No iOS counterpart: there nothing is closed — the backend goes with its last
+     * reference, and a batch still queued holds one.
+     */
+    fun close() {
+        executionLock.withLock {
+            if (closed || closeRequested) return
+            if (batchDepth > 0) {
+                closeRequested = true
+                return
+            }
+            shutDown()
+        }
+    }
+
+    /** [close] itself — under `executionLock`, with no batch running. */
+    private fun shutDown() {
+        closeRequested = false
+        try {
+            for (identifier in registeredSurfaceIdentifiers) detachCanvas(identifier)
+            reset()
+        } finally {
+            // Whatever the teardown above ran into, the backend is closed and nothing follows it.
+            closed = true
+            try {
+                backend.close()
+            } catch (error: Exception) {
+                WGPULog.runtime.error("Closing the backend failed — ${describe(error)}")
+            }
         }
     }
 
