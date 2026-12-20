@@ -7,6 +7,7 @@
 
 **Android 구현도 있다** (`Android/` — Kotlin, [Dawn](https://github.com/google/dawn) 위). 같은 번들이
 그대로 돈다. 아직 에뮬레이터에서만 검증했다 — [docs/ANDROID.md](docs/ANDROID.md).
+Maven Central에서 받는다: `implementation("social.xenon.oss.lynx-webgpu.android:lynx-webgpu:0.8.0-rc1")`
 
 ```tsx
 <webgpu-canvas canvas-id="main" style={{ width: '100%', height: '100%' }} />

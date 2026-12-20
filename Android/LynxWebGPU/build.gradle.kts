@@ -1,5 +1,7 @@
 plugins {
     alias(libs.plugins.android.library)
+    // Published to Maven Central. Coordinates: gradle.properties (root = shared, module = artifact id).
+    alias(libs.plugins.maven.publish)
 }
 
 android {
