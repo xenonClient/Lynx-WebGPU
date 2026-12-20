@@ -65,15 +65,65 @@ class WGPUEngineTexture(
      */
     val drawableCanvas: String? = null,
     /**
-     * A process-wide shared texture (`importSharedTexture`) — **read-only** in this context, and
-     * **not owned by it**: releasing the handle must not tear the texture down.
+     * A shared texture (`importSharedTexture`) — **read-only** in this context, and **not owned by
+     * this handle**: releasing the handle must not tear the texture down.
      */
     val isShared: Boolean = false,
+    /**
+     * This handle's hold on a texture the engine itself shares between handles (the hold was taken
+     * on this wrapper's behalf) — given back at `release()`. Null for a shared texture whose owner is
+     * outside the engine (`registerSharedTexture`), and for every texture that is not shared.
+     */
+    val sharedHold: WGPUEngineSharedTexture? = null,
 ) : WGPUEngineObject {
     val isDrawable: Boolean get() = drawableCanvas != null
 
     override fun release() {
-        if (!isShared) raw.release()
+        when {
+            sharedHold != null -> sharedHold.release()
+            !isShared -> raw.release()
+        }
+    }
+}
+
+/**
+ * One texture behind `importSharedTexture` — decoded and uploaded once for its key, and held by
+ * every handle that imported that key from the same engine.
+ *
+ * iOS keeps the equivalent (`WGPUSharedTexture`) alive by reference: each registry entry holds it
+ * strongly, the cache holds it weakly, and it goes with the last entry. Nothing counts references
+ * here, so the holds are counted: one per handle — the texture's, and each view made from it —
+ * taken with [retain] when the handle is registered and given back when the engine releases that
+ * handle's wrapper. The last one to go releases the backend texture and tells the engine, which
+ * forgets the key — the next request decodes again.
+ *
+ * Read and written only under the engine's execution lock, like every other piece of its bookkeeping.
+ */
+class WGPUEngineSharedTexture internal constructor(
+    val raw: WGPUBackend.Texture,
+    /**
+     * The request that made it. Later requests under the same key get this texture whatever they
+     * asked for (the key contract — `WGPUSharedTextureRequest`).
+     */
+    val request: WGPUSharedTextureRequest,
+    val size: WGPUExtent3D,
+    private val onLastRelease: (WGPUEngineSharedTexture) -> Unit,
+) {
+    var holders = 0
+        private set
+
+    fun retain() {
+        holders += 1
+    }
+
+    fun release() {
+        if (holders == 0) return
+        holders -= 1
+        if (holders > 0) return
+        // The table entry goes first: whatever the backend release runs into, no later request may
+        // be handed a texture that is on its way out.
+        onLastRelease(this)
+        raw.release()
     }
 }
 
@@ -89,8 +139,20 @@ class WGPUEngineTextureView(
     val height: Long = 0,
     /** A view of a shared texture — inherits its read-only rule. */
     val isShared: Boolean = false,
+    /**
+     * A view of a texture the engine shares between handles holds it as well (taken on this
+     * wrapper's behalf) — as on iOS, where a view outlives its texture's `destroy` and keeps the
+     * cache entry with it, so a re-import does not put a second copy in memory.
+     */
+    val sharedHold: WGPUEngineSharedTexture? = null,
 ) : WGPUEngineObject {
-    override fun release() = raw.release()
+    override fun release() {
+        try {
+            raw.release()
+        } finally {
+            sharedHold?.release()
+        }
+    }
 }
 
 class WGPUEngineSampler(val raw: WGPUBackend.Sampler) : WGPUEngineObject {

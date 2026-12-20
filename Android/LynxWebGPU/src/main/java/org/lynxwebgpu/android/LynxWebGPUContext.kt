@@ -43,6 +43,13 @@ class LynxWebGPUContext private constructor(
     val liveObjectCount: Int get() = engine.liveObjectCount
 
     /**
+     * How many shared textures (`importSharedTexture`) some handle of this runtime still holds — one
+     * per key, however many handles imported it. Shared **within this runtime**: another runtime
+     * that imports the same key has its own (`docs/ANDROID.md` §5-1).
+     */
+    val liveSharedTextureCount: Int get() = engine.liveSharedTextureCount
+
+    /**
      * Discards every canvas surface, every GPU object and then the device itself — the end of the
      * runtime's life. Calling it again does nothing.
      *
