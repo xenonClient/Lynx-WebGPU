@@ -1,6 +1,5 @@
 package org.lynxwebgpu.android
 
-import java.util.concurrent.atomic.AtomicBoolean
 import org.lynxwebgpu.android.dawn.DawnBackend
 import org.lynxwebgpu.core.WGPUBackendEngine
 import org.lynxwebgpu.core.WGPUFrameCoordinator
@@ -29,11 +28,8 @@ import org.lynxwebgpu.core.WebGPURuntime
  *   created — the app should treat that as "WebGPU is not available on this device".
  */
 class LynxWebGPUContext private constructor(
-    private val backend: DawnBackend,
     private val engine: WGPUBackendEngine,
 ) : WebGPURuntime by engine, AutoCloseable {
-
-    private constructor(parts: Pair<DawnBackend, WGPUBackendEngine>) : this(parts.first, parts.second)
 
     constructor(frameCoordinator: WGPUFrameCoordinator = WGPUFrameCoordinator()) : this(build(frameCoordinator))
 
@@ -46,31 +42,26 @@ class LynxWebGPUContext private constructor(
     /** How many GPU objects are alive natively — growing every frame means a missing `destroy()`. */
     val liveObjectCount: Int get() = engine.liveObjectCount
 
-    private val closed = AtomicBoolean(false)
-
     /**
-     * Discards every canvas surface, every GPU object and then the device itself. The runtime must not
-     * be used afterwards. Calling it again does nothing.
+     * Discards every canvas surface, every GPU object and then the device itself — the end of the
+     * runtime's life. Calling it again does nothing.
      *
      * `reset()` alone (what `LynxWebGPUHost.detach()` calls) keeps the device, so the same runtime can
-     * serve the next page; this is the end of the runtime's life.
+     * serve the next page.
      *
-     * **The canvases go first.** `reset()` deliberately leaves them alone — a canvas belongs to the UI
-     * tree, not to the page's GPU objects — so a surface the engine still holds would never get its
-     * `release()` once the device under it is gone: its swapchain and its hold on the native window
-     * would simply be abandoned. Elements normally detach themselves before this is called (the view
-     * is destroyed first); this covers the ones that have not, and an offscreen canvas has no element
-     * to do it at all.
+     * **Whatever is called afterwards is turned away, not run.** The page this runtime served does not
+     * stop the moment its view is destroyed — its JS thread goes on for a while and keeps sending
+     * batches — so a closed runtime answers every one of them with an error and never reaches the
+     * device. It waits for a batch that is running on another thread; nothing has to be arranged
+     * around this call beyond the order `docs/ANDROID.md` §3-2 gives.
+     *
+     * All of it is the engine's (`WGPUBackendEngine.close`), under the lock that serializes everything
+     * else.
      */
-    override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        for (identifier in engine.registeredSurfaceIdentifiers) engine.detachCanvas(identifier)
-        engine.reset()
-        backend.close()
-    }
+    override fun close() = engine.close()
 
     private companion object {
-        fun build(frameCoordinator: WGPUFrameCoordinator): Pair<DawnBackend, WGPUBackendEngine> {
+        fun build(frameCoordinator: WGPUFrameCoordinator): WGPUBackendEngine {
             WGPUAndroidLog.install()
             val backend = DawnBackend()
             val engine = WGPUBackendEngine(
@@ -80,7 +71,7 @@ class LynxWebGPUContext private constructor(
             )
             val info = backend.adapterInfo()
             WGPULog.device.info("WebGPU context started — ${info["name"] ?: info["backend"] ?: "Dawn"}")
-            return backend to engine
+            return engine
         }
     }
 }

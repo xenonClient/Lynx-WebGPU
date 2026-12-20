@@ -157,8 +157,11 @@ import org.lynxwebgpu.core.WGPUTextureViewDescriptor
  * ## Lifetime
  *
  * Construction brings Dawn up synchronously and throws [DawnBootstrapError] when it cannot. [close]
- * drops the queue, device, adapter and instance; no verb may be called after it. Objects the engine
- * still holds may be released after it (each owns its own reference).
+ * drops the queue, device, adapter and instance; no verb may be called after it — **nothing here
+ * checks**: a binding object keeps its handle after `close()`, so a verb called later hands Dawn a
+ * dead pointer. The engine is what keeps that promise (`WGPUBackendEngine.close` calls this as its
+ * last verb, under the execution lock, and turns away whatever arrives afterwards). Objects the
+ * engine still holds may be released after it (each owns its own reference).
  */
 class DawnBackend : WGPUBackend, AutoCloseable {
     private val instance: GPUInstance
