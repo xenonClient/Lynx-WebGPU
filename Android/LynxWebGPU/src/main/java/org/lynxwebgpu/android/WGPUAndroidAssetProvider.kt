@@ -4,6 +4,8 @@ import android.content.Context
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -19,7 +21,7 @@ import org.lynxwebgpu.core.WGPUResult
  * Resolution order:
  * 1. A name registered with [register] — the channel for things that arrive **as bytes rather than
  *    a file**, such as a photo picker's result.
- * 2. A `file://` URL or an absolute path starting with `/` — used as-is.
+ * 2. A `file://` URL (percent-escapes decoded) or an absolute path starting with `/` (used as-is).
  * 3. Anything else — a path relative to the APK's `assets/` (`"hdr-sample.bin"`, `"LUTs/neutral.cube"`).
  *
  * Access scope: **everything is allowed by default**. Supplying `allowedRoots` restricts case 2 (file
@@ -86,9 +88,26 @@ class WGPUAndroidAssetProvider(
 
     /** Turns a name into a file when it denotes a file path. Otherwise `null` — treated as an asset name. */
     private fun filePath(name: String): File? = when {
-        name.startsWith("file://") -> File(name.removePrefix("file://"))
+        name.startsWith("file://") -> File(pathOfFileURL(name))
         name.startsWith("/") -> File(name)
         else -> null
+    }
+
+    /**
+     * The path a `file://` URL names — **read as a URL**, so percent-escapes are decoded
+     * (`…/My%20Theme/sky.png` is the file `My Theme/sky.png`). That is what `Path.toUri()` and
+     * `Uri.fromFile()` produce, and what iOS's provider does with the same string (`URL(string:)`).
+     *
+     * A string that is not a valid URL (a raw space, a stray `%`) is taken as it always was: the text
+     * after the scheme, untouched.
+     */
+    private fun pathOfFileURL(name: String): String {
+        val literal = name.removePrefix("file://")
+        return try {
+            URI(name).path?.takeIf { it.isNotEmpty() } ?: literal
+        } catch (_: URISyntaxException) {
+            literal
+        }
     }
 
     private fun isAllowed(file: File): Boolean {
